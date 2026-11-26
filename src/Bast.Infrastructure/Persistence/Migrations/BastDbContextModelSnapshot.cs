@@ -102,6 +102,82 @@ namespace Bast.Infrastructure.Persistence.Migrations
                     b.ToTable("notifications", (string)null);
                 });
 
+            modelBuilder.Entity("Bast.Domain.PerformanceSnapshot", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("AgeHours")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("AverageViewPercent")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("AverageViewSeconds")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime>("CollectedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("Comments")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double?>("Ctr")
+                        .HasColumnType("REAL");
+
+                    b.Property<long?>("Impressions")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("Likes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("PublicationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("Reach")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("Saves")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("Shares")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("SubscribersGained")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("VideoId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("Views")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double?>("WatchMinutes")
+                        .HasColumnType("REAL");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PublicationId");
+
+                    b.HasIndex("VideoId", "Platform", "CollectedAtUtc");
+
+                    b.ToTable("performance_snapshots", (string)null);
+                });
+
             modelBuilder.Entity("Bast.Domain.PlatformAccount", b =>
                 {
                     b.Property<string>("Platform")

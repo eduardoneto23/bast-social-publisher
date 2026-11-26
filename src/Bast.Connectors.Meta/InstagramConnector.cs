@@ -294,6 +294,7 @@ public static class MetaServiceCollectionExtensions
         services.AddSingleton<InstagramConnector>();
         services.AddSingleton<IPlatformConnector>(sp => sp.GetRequiredService<FacebookConnector>());
         services.AddSingleton<IPlatformConnector>(sp => sp.GetRequiredService<InstagramConnector>());
+        services.AddSingleton<Bast.Application.Performance.IPerformanceSource, InstagramMetrics>();
 
         // Threads: o token vai como parâmetro do pedido (é o formato documentado), então este cliente
         // também não registra pedidos, e os erros devolvidos nunca citam o endereço.

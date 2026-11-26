@@ -1,4 +1,4 @@
-using Bast.Domain;
+﻿using Bast.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
@@ -23,6 +23,7 @@ public sealed class BastDbContext(DbContextOptions<BastDbContext> options) : DbC
     public DbSet<RadarSettings> RadarSettings => Set<RadarSettings>();
     public DbSet<RadarVideoSnapshot> RadarVideoSnapshots => Set<RadarVideoSnapshot>();
     public DbSet<StudioProduction> StudioProductions => Set<StudioProduction>();
+    public DbSet<PerformanceSnapshot> PerformanceSnapshots => Set<PerformanceSnapshot>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -164,6 +165,16 @@ public sealed class BastDbContext(DbContextOptions<BastDbContext> options) : DbC
             e.ToTable("radar_video_snapshots");
             e.HasKey(v => v.Id);
             e.HasIndex(v => new { v.VideoId, v.AtUtc });
+        });
+
+        modelBuilder.Entity<PerformanceSnapshot>(e =>
+        {
+            e.ToTable("performance_snapshots");
+            e.HasKey(p => p.Id);
+            e.Property(p => p.Platform).HasConversion<string>().HasMaxLength(20);
+            e.Property(p => p.Source).HasMaxLength(10);
+            e.HasIndex(p => new { p.VideoId, p.Platform, p.CollectedAtUtc });
+            e.HasIndex(p => p.PublicationId);
         });
 
         modelBuilder.Entity<StudioProduction>(e =>

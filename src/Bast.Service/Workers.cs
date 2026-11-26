@@ -151,7 +151,8 @@ public sealed class TelegramButtonsWorker(Bast.Notifications.Telegram.TelegramBo
 /// </summary>
 public sealed class ProductionWorker(Bast.Application.Production.RecordingScanner scanner, Bast.Application.Production.ProductionRunner runner,
     Bast.Application.Radar.RadarService radar, Bast.Application.Radar.StudioService studio,
-    Bast.Application.Production.ProductionDecisions decisions, BastOptions options, ILogger<ProductionWorker> logger) : BackgroundService
+    Bast.Application.Production.ProductionDecisions decisions, Bast.Application.Performance.PerformanceCollector performance,
+    Bast.Application.Performance.PerformanceAnalyzer learnings, BastOptions options, ILogger<ProductionWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -172,6 +173,9 @@ public sealed class ProductionWorker(Bast.Application.Production.RecordingScanne
             // Liberação automática do que for APROVADO (só com o interruptor ligado) e acompanhamento da publicação.
             LoopAsync("liberação da produção", async ct => { await decisions.AutoReleaseAsync(ct); await decisions.SyncPublishedAsync(ct); return false; },
                 TimeSpan.FromSeconds(60), stoppingToken),
+            // Métricas dos vídeos publicados (só leitura nas APIs) e aprendizados atualizados quando chega coleta nova.
+            LoopAsync("métricas de desempenho", async ct => { if (await performance.CollectAsync(false, ct) > 0) await learnings.SaveAsync(ct); return false; },
+                TimeSpan.FromMinutes(30), stoppingToken),
             // Fluxo separado: gravações do Estúdio de Ideias e pesquisas do Radar que travaram.
             LoopAsync("estúdio de ideias", async ct => { await studio.ScanAsync(ct); await radar.ExpireStaleRunsAsync(ct); return false; },
                 TimeSpan.FromSeconds(30), stoppingToken));

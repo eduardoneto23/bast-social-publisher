@@ -640,6 +640,63 @@ app.MapGet("/api/production/jobs/{id:guid}/file", async (Guid id, string path, I
     return Results.File(full, ProductionFiles.ContentType(Path.GetExtension(full)), enableRangeProcessing: true);
 });
 
+// ---------- Desempenho (fase 9) ----------
+
+app.MapGet("/api/performance", async (Bast.Application.Performance.PerformanceCollector collector,
+    Bast.Application.Performance.PerformanceAnalyzer analyzer, IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
+{
+    var rows = await analyzer.RowsAsync(ct);
+    var report = await analyzer.ReportAsync(ct);
+    await using var db = await factory.CreateDbContextAsync(ct);
+    var since = DateTime.UtcNow.AddDays(-Bast.Application.Performance.PerformanceCollector.MaxAgeDays);
+    var recent = await db.Videos.AsNoTracking()
+        .Where(v => v.State == VideoState.Published || db.Publications.Any(p => p.VideoId == v.Id && p.State == PublicationState.Published && p.CompletedAtUtc >= since))
+        .OrderByDescending(v => v.ScheduledAtUtc).Take(60)
+        .Select(v => new { v.Id, v.CaptionText, v.Lane, v.Width, v.Height }).ToListAsync(ct);
+    return Results.Ok(new
+    {
+        lastRunUtc = collector.LastRunUtc,
+        sources = collector.Sources.Select(s => new { platform = s.Platform.ToString(), s.IsAvailable, s.Capabilities,
+            limitation = collector.LastLimitation.TryGetValue(s.Platform, out var l) ? l : null }),
+        rows = rows.OrderByDescending(r => r.PublishedAtUtc).Select(r => new
+        {
+            r.VideoId, platform = r.Platform.ToString(), r.Format, r.Title, r.PublishedAtUtc, durationSeconds = Math.Round(r.DurationSeconds),
+            ageHours = r.AgeHours, r.Views, r.Views7d, r.Retention, r.AverageViewSeconds, r.Ctr, r.Likes, r.Comments, r.Shares, r.Saves,
+            r.SubscribersGained, r.Engagement, r.Source, r.Features,
+        }),
+        videos = recent.Select(v => new { v.Id, title = (v.CaptionText ?? "").Split('\n')[0].Trim(),
+            format = v.Lane == VideoLane.YouTubeHorizontal || v.Width > v.Height ? "horizontal" : "vertical" }),
+        report,
+    });
+});
+
+app.MapPost("/api/performance/collect", async (Bast.Application.Performance.PerformanceCollector collector,
+    Bast.Application.Performance.PerformanceAnalyzer analyzer, CancellationToken ct) =>
+{
+    var count = await collector.CollectAsync(true, ct);
+    await analyzer.SaveAsync(ct);
+    return Results.Ok(new { message = count == 0 ? "Coleta feita: nenhuma métrica nova (confira as limitações de cada rede)." : $"Coleta feita: {count} vídeo(s) atualizados." });
+});
+
+// Aprendizados para a tarefa de produção (o Claude lê antes de escolher momentos, títulos e thumbnails).
+app.MapGet("/api/performance/learnings", async (Bast.Application.Performance.PerformanceAnalyzer analyzer, CancellationToken ct) =>
+    Results.Text(Bast.Application.Performance.PerformanceAnalyzer.Markdown(await analyzer.ReportAsync(ct)), "text/markdown; charset=utf-8"));
+
+app.MapPost("/api/performance/manual", async (PerformanceManualInput input, Bast.Application.Performance.PerformanceCollector collector,
+    Bast.Application.Performance.PerformanceAnalyzer analyzer, CancellationToken ct) =>
+{
+    if (!Enum.TryParse<Platform>(input.Platform, ignoreCase: true, out var platform)) return Results.BadRequest(new { problems = new[] { "Rede inválida." } });
+    var (ok, message) = await collector.AddManualAsync(input.VideoId, platform, new Bast.Application.Performance.MetricResult(Guid.Empty)
+    {
+        Views = input.Views, Likes = input.Likes, Comments = input.Comments, Shares = input.Shares, Saves = input.Saves,
+        SubscribersGained = input.SubscribersGained, Ctr = input.Ctr, AverageViewSeconds = input.AverageViewSeconds,
+        AverageViewPercent = input.AverageViewPercent, Note = "Informado no painel",
+    }, ct);
+    if (!ok) return Results.BadRequest(new { problems = new[] { message } });
+    await analyzer.SaveAsync(ct);
+    return Results.Ok(new { message });
+});
+
 // ---------- Radar de Conteúdo e Estúdio de Ideias ----------
 
 app.MapGet("/api/radar", async (IDbContextFactory<BastDbContext> factory, Bast.Application.Radar.RadarService radar,
@@ -882,3 +939,7 @@ static class RadarView
 
 /// <summary>Corpo das decisões da produção: motivo (reprovar, revisar, reprocessar), etapa (reprocessar) e arquivos fora da liberação.</summary>
 public sealed record ProductionDecisionInput(string? Reason, string? Step, string[]? Exclude);
+
+/// <summary>Números informados à mão no painel (ex.: TikTok). Campos vazios = não informado.</summary>
+public sealed record PerformanceManualInput(Guid VideoId, string Platform, long? Views, long? Likes, long? Comments, long? Shares, long? Saves,
+    long? SubscribersGained, double? Ctr, double? AverageViewSeconds, double? AverageViewPercent);

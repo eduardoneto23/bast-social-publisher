@@ -15,6 +15,8 @@ Pasta `analysisFolder` (tempos sempre em segundos da gravação original):
 - `cam\camNNNN.jpg` (webcam em resolução cheia, camNNNN = segundo NNNN-1) e `frames\fNNNN.jpg` (640x360): abra para conferir dúvidas (ausência, outra pessoa, gesto constrangedor, sangue, nudez).
 Gravação longa (mais de 40 folhas): leia em blocos e anote as cenas de cada bloco antes de decidir.
 
+Antes de decidir, leia os aprendizados do canal: `Invoke-RestMethod http://127.0.0.1:5080/api/performance/learnings` (padrões dos vídeos já publicados, com tamanho da amostra e confiança). Use como referência para desempatar escolhas (duração dos verticais, tipo de momento, gancho, título, conceito da thumbnail), nunca como regra: padrão de confiança baixa só desempata; nenhum padrão passa por cima das regras abaixo; views não são qualidade.
+
 ## 3. Decidir a edição (regras do canal, em ordem de prioridade)
 1. Segurança e privacidade: nada de dado pessoal, notificação, documento, outra pessoa identificável na webcam.
 2. Constrangimento: webcam oculta quando o criador não está (cadeira vazia), quando aparece outra pessoa, ou em momento constrangedor (coçar, limpar o nariz, ajustar roupa, bocejo exagerado). Reações genuínas e engraçadas ficam.
@@ -46,7 +48,7 @@ Se a resposta trouxer `problems`, corrija o arquivo e entregue de novo (até 3 v
 
 ## 5. Etapa "thumbnails" (quando `step` = "thumbnails")
 Padrão BAST_THUMBNAIL_V1 (`<toolsFolder>\producao\perfis\BAST_THUMBNAIL_V1.json`): uma ideia visual; o acontecimento principal grande (40–62% da largura, inteiro); rosto real do criador no canto oposto ao texto (30–45% da altura; até 55% no conceito de reação); texto de 2 a 5 palavras com UMA palavra em amarelo (#ffde59), sem repetir o título e sem dominar a imagem; preto, branco e amarelo; nada inventado, sem sangue, sem nudez.
-1. Leia `planFile` (título, `thumbnail.segundo`, ideia, frase, alternativas) e o vídeo horizontal em `horizontalFolder`.
+1. Leia `planFile` (título, `thumbnail.segundo`, ideia, frase, alternativas), o vídeo horizontal em `horizontalFolder` e os padrões de "Conceito da thumbnail" e CTR em `/api/performance/learnings` (referência, não regra).
 2. Recortes em resolução cheia do original (`SourcePath`) com `<toolsFolder>\thumbnail-canva\recorte.ps1` (`-Video <original> -Second <s> -Crop "l:a:x:y" -TargetHeight 720 -Out <png>`; o rosto com `-TargetHeight` na altura que ele terá). Nunca inclua a webcam nem o HUD no fundo.
 3. Tratamento: `python <toolsFolder>\producao\thumb_tratar.py <ffmpeg> fundo|rosto <entrada> <saída>` (use o Python de `SYSTEM\tools\python-producao`; o ffmpeg é o do `appsettings.Local.json`).
 4. Canva (conector do Canva): envie as imagens (create-upload-url + `<toolsFolder>\thumbnail-canva\enviar-canva.ps1`), remova o fundo do rosto (remove-background), copie o design "BAST - Modelo Thumbnail" (nunca edite o original) e monte até 3 conceitos: A acontecimento (padrão), B reação, C curiosidade. Salve as cópias (commit) e exporte em PNG 1280x720.

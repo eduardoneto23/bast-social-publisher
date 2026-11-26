@@ -227,6 +227,10 @@ async function refresh() {
       api('/api/production'), api('/api/radar'),
     ]);
     state.data = { health, queue, issues, accounts, schedule, telegram, notifications, production, radar };
+    // Desempenho: só quando a aba está aberta (a análise roda a cada consulta).
+    if (state.tab === 'performance') {
+      try { state.performance = await api('/api/performance'); } catch (error) { state.performance = { error: error.message }; }
+    }
     if (state.openLogs) {
       await Promise.all(Object.keys(state.openLogs).map(async id => {
         try { state.openLogs[id] = await api(`/api/production/jobs/${id}/logs`); } catch { /* job sumiu */ }
@@ -1364,11 +1368,93 @@ function renderStudio() {
   ].filter(Boolean);
 }
 
+// ---------- desempenho (fase 9) ----------
+
+const CONFIDENCE = { alta: 'ok', 'média': 'info', baixa: '' };
+const perfNum = v => v == null ? '—' : Number(v).toLocaleString('pt-BR');
+
+function renderPerformance() {
+  const p = state.performance;
+  if (!p) {
+    api('/api/performance').then(r => { state.performance = r; render(true); }).catch(e => { state.performance = { error: e.message }; render(true); });
+    return [card('Desempenho', emptyText('Carregando…'))];
+  }
+  if (p.error) return [card('Desempenho', h('p', { class: 'error-text', text: p.error }))];
+  const report = p.report;
+
+  const sources = card('Desempenho dos vídeos publicados',
+    h('p', { class: 'small muted', text: 'Métricas oficiais de cada rede, coletadas a cada 12 h na primeira semana, diárias até 30 dias e semanais até 90 dias (só leitura). '
+      + 'Os padrões servem de referência para a seleção de momentos, títulos e thumbnails; nenhuma regra, permissão ou publicação muda sozinha.' }),
+    h('div', { class: 'steps' }, p.sources.map(s => h('div', { class: 'step' },
+      pill(s.platform, s.isAvailable ? 'ok' : ''),
+      h('span', { class: 'small', text: s.capabilities }),
+      s.limitation ? h('span', { class: 'small warn-text', text: s.limitation }) : null))),
+    h('div', { class: 'small muted', text: 'TikTok: sem API aberta para métricas; informe os números no formulário abaixo.' }),
+    h('div', { class: 'top-actions' },
+      h('span', { class: 'small muted', text: p.lastRunUtc ? `Última coleta: ${fmtDateTime(p.lastRunUtc)}` : 'Nenhuma coleta desde que o serviço iniciou.' }),
+      h('button', { class: 'button small primary', type: 'button', text: 'Coletar agora',
+        onclick: () => act(() => api('/api/performance/collect', 'POST'), r => { state.performance = null; return r.message; }) })));
+
+  const patterns = card('Padrões encontrados',
+    h('ul', { class: 'small' }, report.regras.map(r => h('li', { class: 'muted', text: r }))),
+    report.padroes.length
+      ? h('div', { class: 'steps' }, report.padroes.map(i => h('div', { class: 'step' },
+          pill(`confiança ${i.confianca}`, CONFIDENCE[i.confianca] || ''), h('span', { class: 'small', text: i.texto }))))
+      : emptyText('Ainda não há dados suficientes para apontar padrões (mínimo de 6 vídeos por formato e 3 por grupo).'),
+    report.limitacoes.length ? h('ul', { class: 'small warn-text' }, report.limitacoes.map(l => h('li', { text: l }))) : null);
+
+  const formats = card('Por formato', report.formatos.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'perf-table' },
+    h('thead', {}, h('tr', {}, ['Rede', 'Formato', 'Vídeos', 'Com 7+ dias', 'Mediana de views', 'Retenção', 'Engajamento/mil', 'Melhor'].map(t => h('th', { text: t })))),
+    h('tbody', {}, report.formatos.map(f => h('tr', {},
+      h('td', { text: f.rede }), h('td', { text: f.formato }), h('td', { text: f.videos }), h('td', { text: f.com_7_dias }),
+      h('td', { text: perfNum(f.mediana_views_7d) }), h('td', { text: f.mediana_retencao == null ? '—' : f.mediana_retencao + ' %' }),
+      h('td', { text: perfNum(f.mediana_engajamento) }),
+      h('td', { text: f.melhores[0] ? `${f.melhores[0].titulo} (${perfNum(f.melhores[0].views)})` : '—' })))))) : emptyText('Nenhuma métrica coletada ainda.'));
+
+  const rows = card('Vídeos', p.rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'perf-table' },
+    h('thead', {}, h('tr', {}, ['Vídeo', 'Rede', 'Idade', 'Views', 'Views 7 dias', 'Retenção', 'Tempo médio', 'Curtidas', 'Coment.', 'Compart.', 'Salvam.', 'Inscritos', 'CTR', 'Fonte']
+      .map(t => h('th', { text: t })))),
+    h('tbody', {}, p.rows.map(r => h('tr', {},
+      h('td', { class: 'perf-title', text: r.title || '—' }), h('td', { text: `${r.platform} ${r.format}` }),
+      h('td', { text: r.ageHours < 48 ? `${Math.round(r.ageHours)} h` : `${Math.round(r.ageHours / 24)} d` }),
+      h('td', { text: perfNum(r.views) }), h('td', { text: perfNum(r.views7d) }),
+      h('td', { text: r.retention == null ? '—' : r.retention + ' %' }),
+      h('td', { text: r.averageViewSeconds == null ? '—' : r.averageViewSeconds + ' s' }),
+      h('td', { text: perfNum(r.likes) }), h('td', { text: perfNum(r.comments) }), h('td', { text: perfNum(r.shares) }), h('td', { text: perfNum(r.saves) }),
+      h('td', { text: perfNum(r.subscribersGained) }), h('td', { text: r.ctr == null ? '—' : r.ctr + ' %' }), h('td', { text: r.source })))))) : emptyText('Nenhuma métrica coletada ainda.'));
+
+  const field = (name, label, step = '1') => h('label', { class: 'field' }, h('span', { text: label }), h('input', { type: 'number', name, min: '0', step }));
+  const manual = card('Informar números à mão',
+    h('p', { class: 'small muted', text: 'Para o TikTok ou o que a API não informa (ex.: CTR). Campos vazios ficam como "não informado"; cada envio entra no histórico.' }),
+    h('form', { onsubmit: e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const value = k => f.get(k) === '' ? null : Number(f.get(k));
+      act(() => api('/api/performance/manual', 'POST', {
+        videoId: f.get('videoId'), platform: f.get('platform'), views: value('views'), likes: value('likes'), comments: value('comments'),
+        shares: value('shares'), saves: value('saves'), subscribersGained: value('subs'), ctr: value('ctr'),
+        averageViewSeconds: value('avg'), averageViewPercent: value('retention'),
+      }), r => { state.performance = null; e.target.reset(); return r.message; });
+    } },
+      h('div', { class: 'fields' },
+        h('label', { class: 'field' }, h('span', { text: 'Vídeo' }), h('select', { name: 'videoId', required: true },
+          p.videos.map(v => h('option', { value: v.id, text: `${v.title || 'sem título'} (${v.format})` })))),
+        h('label', { class: 'field' }, h('span', { text: 'Rede' }), h('select', { name: 'platform' },
+          ['TikTok', 'Instagram', 'YouTube', 'Facebook'].map(x => h('option', { value: x, text: x })))),
+        field('views', 'Visualizações'), field('likes', 'Curtidas'), field('comments', 'Comentários'), field('shares', 'Compartilhamentos'),
+        field('saves', 'Salvamentos'), field('subs', 'Inscritos/seguidores ganhos'), field('retention', 'Retenção média (%)', '0.1'),
+        field('avg', 'Tempo médio assistido (s)', '0.1'), field('ctr', 'CTR da thumbnail (%)', '0.01')),
+      h('div', { class: 'form-actions' }, h('button', { class: 'button primary', type: 'submit', text: 'Registrar' }))));
+
+  return [sources, patterns, formats, rows, manual];
+}
+
 const RENDERERS = {
   overview: renderOverview,
   radar: renderRadar,
   studio: renderStudio,
   production: renderProduction,
+  performance: renderPerformance,
   queue: renderQueue,
   history: renderHistory,
   problems: renderProblems,
@@ -1434,7 +1520,7 @@ function render(force) {
   const watching = document.querySelector('.deliverables:hover')
     || [...document.querySelectorAll('.deliverables video')].some(v => !v.paused)
     // Nem enquanto o usuário digita nos formulários do Radar (tags, horário).
-    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area'));
+    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area, #tab-performance form'));
   if ((state.tab !== 'schedule' || !state.scheduleDirty || force) && (!pickingTime || force) && (!readingChart || force) && (!watching || force)) {
     const panel = document.getElementById('tab-' + state.tab);
     const scroll = window.scrollY;

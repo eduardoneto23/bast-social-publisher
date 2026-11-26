@@ -65,6 +65,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Bast.Application.Production.ProductionCommands>();
         services.AddSingleton<Bast.Application.Production.ProductionDecisions>();
 
+        // Desempenho: métricas dos vídeos publicados e padrões para as próximas escolhas.
+        services.AddSingleton<Bast.Application.Performance.PerformanceCollector>();
+        services.AddSingleton<Bast.Application.Performance.PerformanceAnalyzer>();
+
         // Radar de Conteúdo e Estúdio de Ideias (fluxo separado das lives).
         services.AddSingleton<Bast.Application.Radar.RadarService>();
         services.AddSingleton<Bast.Application.Radar.StudioService>();

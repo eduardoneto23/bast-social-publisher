@@ -32,8 +32,15 @@ public sealed class GoogleAuth(
     private const string RevokeEndpoint = "https://oauth2.googleapis.com/revoke";
     private const string ChannelsEndpoint = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
 
-    // youtube.upload envia vídeos e thumbnails; youtube.readonly consulta o estado final do vídeo e o canal.
-    private const string Scopes = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
+    // youtube.upload envia vídeos e thumbnails; youtube.readonly consulta o estado final do vídeo e o canal;
+    // yt-analytics.readonly lê retenção, tempo assistido, compartilhamentos e inscritos (só leitura).
+    public const string AnalyticsScope = "https://www.googleapis.com/auth/yt-analytics.readonly";
+    private const string Scopes = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly " + AnalyticsScope;
+
+    /// <summary>Escopos que o Google confirmou na última renovação do acesso (nulo antes da primeira).</summary>
+    public string? GrantedScopes { get; private set; }
+
+    public bool HasScope(string scope) => GrantedScopes?.Split(' ').Contains(scope) == true;
 
     private static readonly TimeSpan FlowTimeout = TimeSpan.FromMinutes(10);
 
@@ -175,6 +182,7 @@ public sealed class GoogleAuth(
         }
 
         var accessToken = root.GetProperty("access_token").GetString()!;
+        if (root.TryGetProperty("scope", out var grantedNow)) GrantedScopes = grantedNow.GetString();
         var expires = time.GetUtcNow().AddSeconds(root.GetProperty("expires_in").GetInt32());
 
         // Confere o canal antes de guardar qualquer coisa: conta sem canal não pode publicar.
@@ -246,6 +254,7 @@ public sealed class GoogleAuth(
             using var json = JsonDocument.Parse(body);
             _accessToken = json.RootElement.GetProperty("access_token").GetString()!;
             _accessTokenExpires = time.GetUtcNow().AddSeconds(json.RootElement.GetProperty("expires_in").GetInt32());
+            if (json.RootElement.TryGetProperty("scope", out var granted)) GrantedScopes = granted.GetString();
             return _accessToken;
         }
         finally

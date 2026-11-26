@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -404,6 +404,7 @@ public static class YouTubeServiceCollectionExtensions
         services.AddSingleton<YouTubeConnector>();
         services.AddSingleton<IPlatformConnector>(sp => sp.GetRequiredService<YouTubeConnector>());
         services.AddSingleton<Bast.Application.Radar.IYouTubeResearch, YouTubeResearch>();
+        services.AddSingleton<Bast.Application.Performance.IPerformanceSource, YouTubeMetrics>();
         return services;
     }
 }
