@@ -198,6 +198,14 @@ footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wr
 .log-line.warning { color: var(--warn, #9a6700); }
 .log-line.error { color: var(--bad); }
 .deliverables { margin-top: 10px; display: grid; gap: 14px; }
+/* Produção: revisão e aprovação (fase 8) */
+.review-area { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--surface-2); display: grid; gap: 8px; }
+.review-area ul { margin: 4px 0 0; padding-left: 18px; }
+.review-files { display: grid; gap: 6px; }
+.review-file { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.review-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.review-form input[type=text] { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); width: 100%; }
+@media (max-width: 640px) { .review-form { grid-template-columns: 1fr; } }
 .delivery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 6px; }
 .delivery { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; background: var(--surface-2); display: grid; gap: 4px; align-content: start; }
 .delivery-media { width: 100%; max-height: 420px; object-fit: contain; border-radius: 6px; background: #000; display: block; }

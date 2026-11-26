@@ -89,6 +89,7 @@ public sealed class ProductionRunner(
     [
         ProductionStatus.Published, ProductionStatus.Cancelled, ProductionStatus.Failed, ProductionStatus.NeedsHumanReview,
         ProductionStatus.WaitingApproval, ProductionStatus.Approved, ProductionStatus.ReadyToPublish, ProductionStatus.Publishing,
+        ProductionStatus.Rejected,
     ];
 
     /// <returns>Verdadeiro quando uma etapa rodou neste ciclo.</returns>
@@ -105,7 +106,8 @@ public sealed class ProductionRunner(
             if (control?.Stopped == true) return false;
 
             var candidates = await db.ProductionJobs.Include(j => j.Steps)
-                .Where(j => j.Authorized && !j.Paused && !Idle.Contains(j.Status))
+                // "Aguardando aprovação" com etapa pendente: o relatório final ainda não saiu (ex.: interrompido por reinício).
+                .Where(j => j.Authorized && !j.Paused && (!Idle.Contains(j.Status) || j.Status == ProductionStatus.WaitingApproval))
                 .OrderBy(j => j.AuthorizedAtUtc).ThenBy(j => j.ReceivedAtUtc)
                 .ToListAsync(ct);
             var now = Now;
@@ -266,6 +268,14 @@ public sealed class ProductionRunner(
                 saved.Progress = 100;
                 saved.LastError = null;
                 ProductionJournal.Add(db, saved.Id, now, ProductionLogLevel.Info, step.Name, $"Concluída: {output}");
+                if (saved.Steps.All(s => s.State is ProductionStepState.Done or ProductionStepState.Skipped))
+                {
+                    // Pipeline completo: o job espera a decisão no painel. Nada é publicado sem ela.
+                    saved.Status = ProductionStatus.WaitingApproval;
+                    saved.CurrentStep = "Pronto: aguardando a sua decisão (aprovar, reprovar, reprocessar ou liberar)";
+                    await NotificationOutbox.AddAsync(db, NotificationKind.ProductionAlert, $"production:{saved.Id}:ready:{now:yyyyMMddHHmm}",
+                        $"Produção de {saved.SourceFileName} pronta para aprovação: {output}", now, CancellationToken.None);
+                }
             }
             else if (failure is ProductionReviewException review)
             {

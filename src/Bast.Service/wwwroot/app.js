@@ -905,6 +905,7 @@ const PRODUCTION_STATUS = {
   Failed: ['Falhou', 'bad'],
   Cancelled: ['Cancelado', ''],
   NeedsHumanReview: ['Precisa de revisão humana', 'warn'],
+  Rejected: ['Reprovado', 'bad'],
 };
 
 const STEP_STATE = {
@@ -939,7 +940,9 @@ function progressBar(percent) {
 
 function productionJob(job, runningId) {
   const [label, kind] = PRODUCTION_STATUS[job.status] || [job.status, ''];
-  const finished = ['Published', 'Cancelled', 'Failed'].includes(job.status);
+  const finished = ['Published', 'Cancelled', 'Failed', 'Rejected'].includes(job.status);
+  // Pronto, aprovado ou liberado: as decisões ficam na área de revisão (sem pausar, cancelar nem barra de progresso).
+  const settled = finished || ['WaitingApproval', 'Approved', 'ReadyToPublish', 'Publishing'].includes(job.status);
   const logs = state.openLogs && state.openLogs[job.id];
   const toggleLogs = () => {
     state.openLogs = state.openLogs || {};
@@ -968,15 +971,15 @@ function productionJob(job, runningId) {
         !job.authorized && !finished
           ? confirmButton('authorize:' + job.id, 'Autorizar', 'Autorizar as etapas de produção deste job (só deste arquivo, sem publicar nada)?',
             () => call('authorize'), 'primary') : null,
-        job.authorized && !finished && !job.paused ? h('button', { class: 'button small', type: 'button', text: 'Pausar', onclick: () => call('pause') }) : null,
+        job.authorized && !settled && !job.paused ? h('button', { class: 'button small', type: 'button', text: 'Pausar', onclick: () => call('pause') }) : null,
         job.paused && !finished ? h('button', { class: 'button small primary', type: 'button', text: 'Retomar', onclick: () => call('resume') }) : null,
         job.status === 'NeedsHumanReview'
           ? confirmButton('continue:' + job.id, 'Revisei, continuar', 'Você conferiu o motivo da revisão e quer que o job continue?', () => call('continue'), 'primary') : null,
-        !finished ? confirmButton('cancel-job:' + job.id, 'Cancelar', 'Cancelar este job? O original e os arquivos já gerados ficam preservados.', () => call('cancel')) : null,
+        !settled ? confirmButton('cancel-job:' + job.id, 'Cancelar', 'Cancelar este job? O original e os arquivos já gerados ficam preservados.', () => call('cancel')) : null,
         job.workFolder ? h('button', { class: 'button small', type: 'button', text: files ? 'Fechar entregas' : 'Ver entregas', onclick: toggleFiles }) : null,
         h('button', { class: 'button small', type: 'button', text: logs ? 'Fechar registro' : 'Ver registro', onclick: toggleLogs }))),
     h('div', { class: 'small', text: job.currentStep }),
-    job.authorized && !finished && job.progress > 0 ? progressBar(job.progress) : null,
+    job.authorized && !settled && job.progress > 0 ? progressBar(job.progress) : null,
     job.blockedReason ? h('div', { class: 'small warn-text', text: job.blockedReason }) : null,
     job.lastError ? h('div', { class: 'small error-text', text: job.lastError }) : null,
     h('div', { class: 'steps' }, job.steps.map(step => {
@@ -988,11 +991,98 @@ function productionJob(job, runningId) {
         step.error ? h('span', { class: 'small error-text', text: step.error }) : null);
     })),
     job.workFolder ? h('div', { class: 'small muted', text: `Pasta de trabalho: ${job.workFolder}` }) : null,
+    reviewArea(job),
     files ? deliverables(job, files) : null,
     logs ? h('div', { class: 'log' }, logs.length ? logs.map(l => h('div', { class: 'log-line ' + (l.level || '').toLowerCase() },
       h('span', { class: 'muted', text: fmtDateTime(l.atUtc) }),
       h('span', { text: ` [${l.step}] ${l.message}` }),
       l.program ? h('span', { class: 'muted', text: ` · ${l.program}` }) : null)) : emptyText('Nada registrado.')) : null);
+}
+
+const REVIEW_STATUSES = ['WaitingApproval', 'Approved', 'NeedsHumanReview', 'ReadyToPublish', 'Publishing', 'Published', 'Rejected'];
+const FILE_STATUS = { APROVADO: 'ok', REVISAO: 'warn', REPROVADO: 'bad' };
+const REPROCESS_STEPS = [
+  ['edicao-vertical', 'Edição vertical'],
+  ['edicao-horizontal', 'Edição horizontal'],
+  ['thumbnails', 'Thumbnail'],
+  ['selecao', 'Seleção dos momentos (refaz tudo depois dela)'],
+];
+
+/** Relatório final do job (fase 8), buscado uma vez por status. */
+function jobReport(job) {
+  state.reports = state.reports || {};
+  const cached = state.reports[job.id];
+  if (cached && cached.status === job.status) return cached.report;
+  if (!cached || !cached.loading) {
+    state.reports[job.id] = { status: job.status, loading: true, report: cached && cached.report };
+    api(`/api/production/jobs/${job.id}/report`)
+      .then(report => { state.reports[job.id] = { status: job.status, report }; render(true); })
+      .catch(() => { state.reports[job.id] = { status: job.status, report: null }; });
+  }
+  return cached && cached.report;
+}
+
+/**
+ * Área de revisão: o que foi produzido, o status de cada arquivo, pendências e as decisões (aprovar, reprovar,
+ * reprocessar, revisar manualmente, liberar). Aprovar não publica; só "Liberar para publicação" envia para a fila.
+ */
+function reviewArea(job) {
+  if (!REVIEW_STATUSES.includes(job.status) || !job.workFolder) return null;
+  const report = jobReport(job);
+  if (!report) return job.status === 'NeedsHumanReview' ? null : h('div', { class: 'small muted', text: 'Carregando o relatório…' });
+  state.exclude = state.exclude || {};
+  const excluded = state.exclude[job.id] = state.exclude[job.id] || new Set();
+  state.reviewInput = state.reviewInput || {};
+  const input = state.reviewInput[job.id] = state.reviewInput[job.id] || { reason: '', step: 'edicao-vertical' };
+  const decide = (action, extra = {}) => act(() => api(`/api/production/jobs/${job.id}/decision/${action}`, 'POST',
+    { reason: input.reason || null, step: input.step, exclude: [...excluded], ...extra }), r => r.message);
+  const canDecide = ['WaitingApproval', 'Approved', 'NeedsHumanReview'].includes(job.status);
+  const released = job.releasedFolders || [];
+
+  const files = h('div', { class: 'review-files' }, report.arquivos.map(f => {
+    const approved = f.status === 'APROVADO';
+    const meta = [f.tipo === 'horizontal' ? 'Horizontal' : 'Vertical',
+      f.duracao_s ? duration(f.duracao_s) : null,
+      f.inicio_s != null ? `corte ${Math.round(f.inicio_s)}–${Math.round(f.fim_s)} s` : null,
+      f.nota != null ? `nota ${f.nota}` : null, f.categoria].filter(Boolean).join(' · ');
+    return h('label', { class: 'review-file' },
+      job.status === 'Approved' && approved
+        ? h('input', { type: 'checkbox', checked: !excluded.has(f.arquivo),
+          onchange: e => { if (e.target.checked) excluded.delete(f.arquivo); else excluded.add(f.arquivo); } })
+        : null,
+      pill(f.status, FILE_STATUS[f.status] || ''),
+      h('span', {}, h('span', { class: 'title small', text: f.titulo || f.arquivo }), h('span', { class: 'small muted', text: ` ${meta}` })));
+  }));
+
+  const list = (title, items, cls) => items && items.length
+    ? h('div', { class: 'small' }, h('strong', { text: title }), h('ul', {}, items.map(i => h('li', { class: cls || '', text: i })))) : null;
+
+  return h('div', { class: 'review-area' },
+    h('div', { class: 'row' },
+      h('div', { class: 'title', text: 'Revisão e aprovação' }),
+      h('div', { class: 'small muted', text: `${report.aprovados} de ${report.arquivos.length} aprovado(s) na revisão`
+        + (report.liberavel_automatico ? ' · sem pendências' : '') })),
+    files,
+    list('Pendências', report.problemas_pendentes, 'warn-text'),
+    list('Corrigido automaticamente', report.problemas_corrigidos),
+    released.length ? list('Liberado nas pastas de envio', released) : null,
+    canDecide || job.status === 'Rejected' ? h('div', { class: 'review-form' },
+      h('input', { type: 'text', class: 'input', placeholder: 'Motivo / instrução (opcional; vai para o Claude ao reprocessar)', value: input.reason,
+        oninput: e => { input.reason = e.target.value; } }),
+      h('select', { class: 'input', onchange: e => { input.step = e.target.value; } },
+        REPROCESS_STEPS.map(([value, label]) => h('option', { value, selected: value === input.step, text: `Reprocessar: ${label}` })))) : null,
+    h('div', { class: 'top-actions' },
+      job.status === 'WaitingApproval'
+        ? confirmButton('approve:' + job.id, 'Aprovar', 'Aprovar este job? Nada é publicado até você liberar.', () => decide('approve'), 'primary') : null,
+      job.status === 'Approved'
+        ? confirmButton('release:' + job.id, 'Liberar para publicação',
+          `Colocar ${report.arquivos.filter(f => f.status === 'APROVADO' && !excluded.has(f.arquivo)).length} vídeo(s) APROVADO(S) na fila de publicação? A agenda publica nos próximos horários.`,
+          () => decide('release'), 'primary') : null,
+      ['WaitingApproval', 'Approved'].includes(job.status)
+        ? h('button', { class: 'button small', type: 'button', text: 'Revisar manualmente', onclick: () => decide('review') }) : null,
+      canDecide || job.status === 'Rejected'
+        ? confirmButton('reprocess:' + job.id, 'Reprocessar', 'Refazer a partir da etapa escolhida? A versão atual vai para "anterior".', () => decide('reprocess')) : null,
+      canDecide ? confirmButton('reject:' + job.id, 'Reprovar', 'Reprovar este job? Nada será publicado; os arquivos ficam na pasta de trabalho.', () => decide('reject')) : null));
 }
 
 const DELIVERY_FOLDER = {
@@ -1344,7 +1434,7 @@ function render(force) {
   const watching = document.querySelector('.deliverables:hover')
     || [...document.querySelectorAll('.deliverables video')].some(v => !v.paused)
     // Nem enquanto o usuário digita nos formulários do Radar (tags, horário).
-    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form'));
+    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area'));
   if ((state.tab !== 'schedule' || !state.scheduleDirty || force) && (!pickingTime || force) && (!readingChart || force) && (!watching || force)) {
     const panel = document.getElementById('tab-' + state.tab);
     const scroll = window.scrollY;

@@ -1,4 +1,4 @@
-using System.Text.Json.Serialization;
+﻿using System.Text.Json.Serialization;
 using Bast.Application;
 using Bast.Application.Persistence;
 using Bast.Application.Production;
@@ -503,6 +503,9 @@ app.MapGet("/api/production", async (IDbContextFactory<BastDbContext> factory, B
             j.BlockedReason,
             j.WorkFolder,
             j.CompletedAtUtc,
+            j.ApprovedAtUtc,
+            j.ReleasedAtUtc,
+            releasedFolders = (j.ReleasedFolders ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries),
             steps = j.Steps.OrderBy(s => s.Order).Select(s => new { s.Name, s.State, s.Attempts, s.StartedAtUtc, s.FinishedAtUtc, s.Output, s.Error }),
         }),
     });
@@ -596,6 +599,35 @@ app.MapGet("/api/production/jobs/{id:guid}/files", async (Guid id, IDbContextFac
             modifiedAtUtc = f.LastWriteTimeUtc,
         });
     return Results.Ok(files);
+});
+
+// Decisões sobre um job pronto (fase 8). Aprovar não publica; só "release" coloca os arquivos APROVADOS nas pastas de envio.
+app.MapPost("/api/production/jobs/{id:guid}/decision/{action}", async (Guid id, string action, ProductionDecisionInput? input,
+    Bast.Application.Production.ProductionDecisions decisions, CancellationToken ct) =>
+{
+    (Bast.Application.Production.CommandResult Result, string Message) outcome = action switch
+    {
+        "approve" => await decisions.ApproveAsync(id, ct),
+        "reject" => await decisions.RejectAsync(id, input?.Reason, ct),
+        "review" => await decisions.ManualReviewAsync(id, input?.Reason, ct),
+        "reprocess" => await decisions.ReprocessAsync(id, input?.Step ?? "", input?.Reason, ct),
+        "release" => await decisions.ReleaseAsync(id, input?.Exclude, ct),
+        _ => (Bast.Application.Production.CommandResult.NotFound, "Ação desconhecida."),
+    };
+    return outcome.Result switch
+    {
+        Bast.Application.Production.CommandResult.Done => Results.Ok(new { message = outcome.Message }),
+        Bast.Application.Production.CommandResult.NotFound => Results.NotFound(new { problems = new[] { outcome.Message } }),
+        _ => Results.BadRequest(new { problems = new[] { outcome.Message } }),
+    };
+});
+
+app.MapGet("/api/production/jobs/{id:guid}/report", async (Guid id, IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
+{
+    await using var db = await factory.CreateDbContextAsync(ct);
+    var work = await db.ProductionJobs.AsNoTracking().Where(j => j.Id == id).Select(j => j.WorkFolder).FirstOrDefaultAsync(ct);
+    var report = work is null ? null : await Bast.Application.Production.ApprovalStep.ReadReportAsync(work, ct);
+    return report is null ? Results.NotFound() : Results.Text(report.ToJsonString(), "application/json; charset=utf-8");
 });
 
 app.MapGet("/api/production/jobs/{id:guid}/file", async (Guid id, string path, IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
@@ -847,3 +879,6 @@ static class RadarView
         sources = Parse(s.SourcesJson), analysis = Parse(s.AnalysisJson), plan = Parse(s.PlanJson),
     };
 }
+
+/// <summary>Corpo das decisões da produção: motivo (reprovar, revisar, reprocessar), etapa (reprocessar) e arquivos fora da liberação.</summary>
+public sealed record ProductionDecisionInput(string? Reason, string? Step, string[]? Exclude);

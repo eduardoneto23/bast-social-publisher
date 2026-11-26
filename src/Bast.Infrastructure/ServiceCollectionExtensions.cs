@@ -1,4 +1,4 @@
-using Bast.Application;
+﻿using Bast.Application;
 using Bast.Application.Import;
 using Bast.Application.Persistence;
 using Bast.Application.Publishing;
@@ -58,10 +58,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Bast.Application.Production.IProductionStep, Bast.Application.Production.ThumbnailStep>();
         services.AddSingleton<Bast.Application.Production.IProductionStep, Bast.Application.Production.TechnicalQaStep>();
         services.AddSingleton<Bast.Application.Production.IProductionStep, Bast.Application.Production.VisualQaStep>();
+        services.AddSingleton<Bast.Application.Production.IProductionStep, Bast.Application.Production.ApprovalStep>();
         services.AddSingleton<Bast.Application.Production.ProductionPipeline>();
         services.AddSingleton<Bast.Application.Production.RecordingScanner>();
         services.AddSingleton<Bast.Application.Production.ProductionRunner>();
         services.AddSingleton<Bast.Application.Production.ProductionCommands>();
+        services.AddSingleton<Bast.Application.Production.ProductionDecisions>();
 
         // Radar de Conteúdo e Estúdio de Ideias (fluxo separado das lives).
         services.AddSingleton<Bast.Application.Radar.RadarService>();

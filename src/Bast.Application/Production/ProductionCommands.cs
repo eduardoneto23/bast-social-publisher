@@ -129,14 +129,20 @@ public sealed class ProductionCommands(IDbContextFactory<BastDbContext> factory,
     }
 
     /// <summary>O usuário revisou o que parou o job (cena sensível, alerta) e libera a continuação.</summary>
-    public async Task<(CommandResult Result, string Message)> ContinueAfterReviewAsync(Guid jobId, CancellationToken ct) =>
-        await ChangeAsync(jobId, job =>
-        {
-            if (job.Status != ProductionStatus.NeedsHumanReview) return (CommandResult.NotAllowed, "O job não está em revisão humana.");
-            job.Status = ProductionStatus.Analyzing;
-            job.CurrentStep = "Revisado pelo usuário; continua no próximo ciclo";
-            return (CommandResult.Done, "Revisão registrada: o job continua de onde parou.");
-        }, "revisao", "Revisado e liberado pelo usuário.", ct);
+    public async Task<(CommandResult Result, string Message)> ContinueAfterReviewAsync(Guid jobId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var job = await db.ProductionJobs.Include(j => j.Steps).FirstOrDefaultAsync(j => j.Id == jobId, ct);
+        if (job is null) return (CommandResult.NotFound, "Job não encontrado.");
+        if (job.Status != ProductionStatus.NeedsHumanReview) return (CommandResult.NotAllowed, "O job não está em revisão humana.");
+        var finished = job.Steps.Count > 0 && job.Steps.All(s => s.State is ProductionStepState.Done or ProductionStepState.Skipped);
+        job.Status = finished ? ProductionStatus.WaitingApproval : ProductionStatus.Analyzing;
+        job.CurrentStep = finished ? "Revisado pelo usuário: aguardando a sua decisão" : "Revisado pelo usuário; continua no próximo ciclo";
+        job.UpdatedAtUtc = Now;
+        ProductionJournal.Add(db, job.Id, Now, ProductionLogLevel.Info, "revisao", "Revisado e liberado pelo usuário.");
+        await db.SaveChangesAsync(ct);
+        return (CommandResult.Done, finished ? "Revisão registrada: o job volta para a aprovação." : "Revisão registrada: o job continua de onde parou.");
+    }
 
     public async Task<(CommandResult Result, string Message)> AuthorizeAsync(Guid jobId, CancellationToken ct) =>
         await ChangeAsync(jobId, job =>
