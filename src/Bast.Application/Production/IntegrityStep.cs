@@ -66,6 +66,15 @@ public sealed class IntegrityStep(IVideoAnalyzer analyzer) : IProductionStep
     }
 }
 
+/// <summary>
+/// A etapa terminou, mas encontrou algo que só uma pessoa decide (QA com problema que não se corrige sozinho):
+/// a etapa conta como feita e o job para em revisão humana, com o motivo.
+/// </summary>
+public sealed class ProductionReviewException(string reason, string summary) : Exception(reason)
+{
+    public string Summary { get; } = summary;
+}
+
 /// <summary>Falha de etapa com mensagem para o usuário. <c>retry</c> falso = não adianta tentar de novo.</summary>
 public sealed class ProductionStepException(string message, bool retry = false) : Exception(message)
 {

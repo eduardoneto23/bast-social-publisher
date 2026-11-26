@@ -267,6 +267,19 @@ public sealed class ProductionRunner(
                 saved.LastError = null;
                 ProductionJournal.Add(db, saved.Id, now, ProductionLogLevel.Info, step.Name, $"Concluída: {output}");
             }
+            else if (failure is ProductionReviewException review)
+            {
+                // Etapa feita, mas com algo que só uma pessoa decide: o job para em revisão humana.
+                savedStep.State = ProductionStepState.Done;
+                savedStep.Output = review.Summary;
+                savedStep.Error = null;
+                saved.Progress = 100;
+                saved.Status = ProductionStatus.NeedsHumanReview;
+                saved.CurrentStep = "Revisão humana: " + review.Message;
+                ProductionJournal.Add(db, saved.Id, now, ProductionLogLevel.Warning, step.Name, "Parado para revisão humana: " + review.Message);
+                await NotificationOutbox.AddAsync(db, NotificationKind.ProductionAlert, $"production:{saved.Id}:review:{step.Name}:{now:yyyyMMddHHmm}",
+                    $"Produção de {saved.SourceFileName} precisa da sua revisão: {review.Message}", now, CancellationToken.None);
+            }
             else
             {
                 var message = failure is ProductionStepException known ? known.Message : $"{failure.GetType().Name}: {failure.Message}";

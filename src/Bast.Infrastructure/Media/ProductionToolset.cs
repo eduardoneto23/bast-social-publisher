@@ -13,6 +13,7 @@ namespace Bast.Infrastructure.Media;
 public sealed class ProductionToolset(MediaTools media, BastOptions options, Workspace workspace) : IProductionTools
 {
     public string? Ffmpeg => media.Ffmpeg;
+    public string? Ffprobe => media.Ffprobe;
 
     public string? Python
     {

@@ -9,6 +9,7 @@ namespace Bast.Tests;
 public sealed class FakeProductionTools : IProductionTools
 {
     public string? Ffmpeg { get; set; } = "ffmpeg.exe";
+    public string? Ffprobe { get; set; } = "ffprobe.exe";
     public string? Python { get; set; } = "python.exe";
     public string ScriptsFolder => "scripts";
     public int Frames { get; set; } = 20;
@@ -51,11 +52,17 @@ public sealed class FakeProductionTools : IProductionTools
             "nudez.py" => (arguments[1], Nudity ? """{"flags":[{"start":7,"end":9,"classes":["FEMALE_BREAST_EXPOSED"],"score":0.7}]}""" : """{"flags":[]}"""),
             "sinais.py" => (arguments[3], """{"black":[],"freeze":[],"scene_changes":[3.2,8.1],"voice_peaks":[{"t":4.0,"lufs":-12}]}"""),
             "render.py" => RenderFake(arguments[0]),
+            "qa.py" => (arguments[3], QaOutputs.Count > 0 ? QaOutputs.Dequeue() : QaApproved),
             _ => throw new InvalidOperationException(script),
         };
         File.WriteAllText(output, json);
         return Task.FromResult(new ToolResult(0, "ok", ""));
     }
+
+    public const string QaApproved = """{"status":"APROVADO","duration_s":30,"width":1080,"height":1920,"fps":60,"loudness_lufs":-14.2,"true_peak_dbtp":-1.6,"problems":[],"warnings":[]}""";
+
+    /// <summary>Respostas do qa.py, na ordem; vazia = aprovado.</summary>
+    public Queue<string> QaOutputs { get; } = new();
 
     public JsonObject? LastRenderPlan { get; private set; }
     public List<JsonObject> RenderPlans { get; } = [];

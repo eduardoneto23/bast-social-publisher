@@ -549,7 +549,7 @@ app.MapGet("/api/production/claude", async (IDbContextFactory<BastDbContext> fac
     {
         var next = job.Steps.OrderBy(s => s.Order).FirstOrDefault(s => s.State is not (ProductionStepState.Done or ProductionStepState.Skipped));
         if (next is null) continue;
-        var definition = pipeline.Steps.First(s => s.Name == next.Name);
+        var definition = pipeline.Steps.FirstOrDefault(s => s.Name == next.Name);
         if (definition.Step is not IExternalStep) continue;
         work.Add(new
         {
@@ -558,6 +558,8 @@ app.MapGet("/api/production/claude", async (IDbContextFactory<BastDbContext> fac
             planFile = SelectionStep.PlanPath(job.WorkFolder!), lastRejection = next.Error,
             thumbnailsFolder = Path.Combine(job.WorkFolder!, ProductionFolders.Thumbnails),
             horizontalFolder = Path.Combine(job.WorkFolder!, ProductionFolders.Horizontal),
+            verticalFolder = Path.Combine(job.WorkFolder!, ProductionFolders.Vertical),
+            reportFolder = Path.Combine(job.WorkFolder!, ProductionFolders.Report),
             // Ferramentas do repositório (recorte com IA, envio ao Canva), ao lado da pasta "publish" do serviço.
             toolsFolder = Directory.Exists(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "tools")))
                 ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "tools")) : null,
