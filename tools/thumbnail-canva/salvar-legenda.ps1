@@ -8,7 +8,8 @@
 #>
 param(
     [Parameter(Mandatory)][string]$Folder,
-    [Parameter(Mandatory)][string]$Draft
+    [Parameter(Mandatory)][string]$Draft,
+    [switch]$SoConferir    # só confere as regras (sem exigir pasta sem legenda e sem gravar)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,11 +17,12 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Root '').TrimEnd('\')
 $lane = Get-LaneOf $root (Get-Item -LiteralPath $Folder).FullName
 
-if (@(Get-ChildItem -LiteralPath $Folder -File -Filter *.txt | Where-Object { $_.Name -ine 'REIMPORTAR.txt' -and $_.Name -ine 'THUMB-ERRO.txt' }).Count -gt 0) {
+if (-not $SoConferir -and @(Get-ChildItem -LiteralPath $Folder -File -Filter *.txt | Where-Object { $_.Name -ine 'REIMPORTAR.txt' -and $_.Name -ine 'THUMB-ERRO.txt' }).Count -gt 0) {
     throw "A pasta já tem legenda; nada foi alterado."
 }
 
-$text = [IO.File]::ReadAllText($Draft, [Text.Encoding]::UTF8).Replace("`r`n", "`n").Trim()
+$text = [IO.File]::ReadAllText($Draft, [Text.Encoding]::UTF8).Replace("
+", "`n").Trim()
 $lines = $text -split "`n"
 $title = $lines[0].Trim()
 $problems = @()
@@ -40,7 +42,10 @@ if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 5000) { $problems += 'A legend
 # Verticais vão também para o Threads, que aceita no máximo 500 caracteres.
 if ($lane.Name -eq 'vertical' -and $text.Length -gt 500) { $problems += "A legenda tem $($text.Length) caracteres; nos verticais o máximo é 500 (limite do Threads)." }
 if ($problems.Count -gt 0) { throw ($problems -join ' ') }
+if ($SoConferir) { 'ok'; return }
 
 $final = Join-Path $Folder 'legenda.txt'
-[IO.File]::WriteAllText($final, ($text -replace "`n", "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($final, ($text -replace "`n", "
+") + "
+", [Text.UTF8Encoding]::new($false))
 $final

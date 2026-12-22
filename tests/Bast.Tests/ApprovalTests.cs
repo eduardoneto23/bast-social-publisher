@@ -131,6 +131,129 @@ public class ApprovalTests
     }
 
     [Fact]
+    public async Task Release_moves_the_recording_and_the_work_folder_to_the_trash_and_purges_after_the_days()
+    {
+        using var f = new Flow();
+        await f.ReadyAsync();
+        var cleanup = new ProductionCleanup(f.H.Env.Workspace, f.H.Options, f.H.Env.Time);
+        var decisions = new ProductionDecisions(f.H.Env.DbFactory, f.H.Env.Workspace, f.H.Env.Time, cleanup);
+        var source = f.Job.SourcePath;
+        var work = f.Work;
+        Assert.True(File.Exists(source));
+
+        // Aprovar sozinho não mexe em nada.
+        Assert.Equal(CommandResult.Done, (await decisions.ApproveAsync(f.Id, default)).Result);
+        Assert.True(File.Exists(source));
+        Assert.True(Directory.Exists(work));
+
+        var (result, message) = await decisions.ReleaseAsync(f.Id, null, default);
+        Assert.Equal(CommandResult.Done, result);
+        Assert.Contains("BAST LIXEIRA", message);
+
+        // Os vídeos liberados ficam nas pastas de envio; gravação e edição saem do lugar, mas ainda existem na lixeira.
+        Assert.True(File.Exists(Path.Combine(f.H.Env.Workspace.PathOf(WorkspaceFolder.YouTubeInbox), "GTA 6 TESTE", "GTA 6 TESTE - horizontal.mp4")));
+        Assert.False(File.Exists(source));
+        Assert.False(Directory.Exists(work));
+        var trashes = cleanup.TrashFolders().ToList();
+        Assert.Single(Directory.GetFiles(trashes[0]), p => p.EndsWith(Recording, StringComparison.Ordinal));
+        Assert.Single(Directory.GetDirectories(trashes[1]));
+        var job = f.Job;
+        Assert.Equal(ProductionStatus.ReadyToPublish, job.Status);
+
+        // Antes do prazo nada é apagado; depois dele, sai de vez.
+        Assert.Equal(0, cleanup.Purge(force: true));
+        f.H.Env.Time.Advance(TimeSpan.FromDays(f.H.Options.ProductionTrashDays) + TimeSpan.FromMinutes(1));
+        Assert.Equal(2, cleanup.Purge(force: true));
+        Assert.Empty(Directory.GetFileSystemEntries(trashes[0]));
+        Assert.Empty(Directory.GetFileSystemEntries(trashes[1]));
+    }
+
+    [Fact]
+    public async Task Cleanup_turned_off_keeps_everything_in_place()
+    {
+        using var f = new Flow();
+        await f.ReadyAsync();
+        f.H.Options.ProductionTrashDays = 0;
+        var decisions = new ProductionDecisions(f.H.Env.DbFactory, f.H.Env.Workspace, f.H.Env.Time,
+            new ProductionCleanup(f.H.Env.Workspace, f.H.Options, f.H.Env.Time));
+        await decisions.ApproveAsync(f.Id, default);
+        await decisions.ReleaseAsync(f.Id, null, default);
+
+        Assert.True(File.Exists(f.Job.SourcePath));
+        Assert.True(Directory.Exists(f.Work));
+    }
+
+    [Fact]
+    public async Task Review_folder_links_approved_files_and_finish_releases_what_is_left()
+    {
+        using var f = new Flow();
+        await f.ReadyAsync(verticalStatus: "REVISAO");
+        var review = new ReviewFolder(f.H.Env.DbFactory, f.Decisions, f.H.Options);
+        await review.SyncAsync(default);
+
+        var root = review.Root!;
+        var horizontal = Path.Combine(root, ReviewFolder.HorizontalFolder, "GTA 6 TESTE.mp4");
+        Assert.Equal("mp4-h", File.ReadAllText(horizontal));
+        Assert.Empty(Directory.GetFiles(Path.Combine(root, ReviewFolder.VerticalFolder))); // REVISAO não entra
+        Assert.True(File.Exists(Path.Combine(root, "LEIA-ME.txt")));
+        await review.SyncAsync(default); // sem duplicar
+        Assert.Single(Directory.GetFiles(Path.Combine(root, ReviewFolder.HorizontalFolder)));
+        var status = await review.StatusAsync(false, default);
+        Assert.Equal((1, 0, 0, 1), (status.Horizontals, status.Verticals, status.Removed, status.Jobs));
+
+        var (result, message) = await review.FinishAsync(default);
+        Assert.Equal(CommandResult.Done, result);
+        Assert.Contains("1 vídeo", message);
+        Assert.Equal(ProductionStatus.ReadyToPublish, f.Job.Status);
+        Assert.Equal("GTA 6 TESTE", Path.GetFileName(Assert.Single(Directory.GetDirectories(f.H.Env.Workspace.PathOf(WorkspaceFolder.YouTubeInbox)))));
+        Assert.False(File.Exists(horizontal)); // o link sai da pasta
+        Assert.True(File.Exists(Path.Combine(f.Work, Horizontal))); // o original fica
+        Assert.Equal(CommandResult.NotAllowed, (await review.FinishAsync(default)).Result); // pasta vazia
+    }
+
+    [Fact]
+    public async Task Review_folder_leaves_out_deleted_files_and_rejects_a_job_with_everything_deleted()
+    {
+        using var f = new Flow();
+        await f.ReadyAsync();
+        var review = new ReviewFolder(f.H.Env.DbFactory, f.Decisions, f.H.Options);
+        await review.SyncAsync(default);
+        var root = review.Root!;
+        File.Delete(Path.Combine(root, ReviewFolder.HorizontalFolder, "GTA 6 TESTE.mp4"));
+        await review.SyncAsync(default); // apagado não volta
+        Assert.Empty(Directory.GetFiles(Path.Combine(root, ReviewFolder.HorizontalFolder)));
+        Assert.True(File.Exists(Path.Combine(f.Work, Horizontal)));
+
+        await review.FinishAsync(default);
+        Assert.Empty(Directory.GetDirectories(f.H.Env.Workspace.PathOf(WorkspaceFolder.YouTubeInbox)));
+        Assert.Equal("01 - GTA 6 VOOU", Path.GetFileName(Assert.Single(Directory.GetDirectories(f.H.Env.Workspace.PathOf(WorkspaceFolder.Inbox)))));
+
+        using var g = new Flow();
+        await g.ReadyAsync();
+        var other = new ReviewFolder(g.H.Env.DbFactory, g.Decisions, g.H.Options);
+        await other.SyncAsync(default);
+        foreach (var file in Directory.GetFiles(other.Root!, "*.mp4", SearchOption.AllDirectories)) File.Delete(file);
+        await other.FinishAsync(default);
+        Assert.Equal(ProductionStatus.Rejected, g.Job.Status);
+        Assert.Empty(Directory.GetDirectories(g.H.Env.Workspace.PathOf(WorkspaceFolder.YouTubeInbox)));
+    }
+
+    [Fact]
+    public async Task Review_folder_drops_links_of_jobs_decided_in_the_panel()
+    {
+        using var f = new Flow();
+        await f.ReadyAsync();
+        var review = new ReviewFolder(f.H.Env.DbFactory, f.Decisions, f.H.Options);
+        await review.SyncAsync(default);
+        Assert.Equal(2, Directory.GetFiles(review.Root!, "*.mp4", SearchOption.AllDirectories).Length);
+
+        await f.Decisions.RejectAsync(f.Id, "não gostei", default);
+        await review.SyncAsync(default);
+        Assert.Empty(Directory.GetFiles(review.Root!, "*.mp4", SearchOption.AllDirectories));
+        Assert.True(File.Exists(Path.Combine(f.Work, Horizontal)));
+    }
+
+    [Fact]
     public async Task Release_can_leave_files_out()
     {
         using var f = new Flow();

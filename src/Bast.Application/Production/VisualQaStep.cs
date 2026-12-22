@@ -12,7 +12,7 @@ namespace Bast.Application.Production;
 /// 2 rodadas; a versão anterior é guardada em "anterior"). Qualquer arquivo em REVISAO ou REPROVADO para o job em
 /// revisão humana.
 /// </summary>
-public sealed class VisualQaStep : IExternalStep
+public sealed class VisualQaStep(BastOptions? options = null) : IExternalStep
 {
     public const string StepName = "qa-visual";
     public const string ReportFile = "qa-visual.json";
@@ -43,16 +43,34 @@ public sealed class VisualQaStep : IExternalStep
             .Select(f => Path.GetRelativePath(context.WorkFolder, f.Path).Replace('\\', '/')).ToList();
         var reviewed = (report?["arquivos"] as JsonArray ?? []).ToList();
         var verdicts = new Dictionary<string, (string Status, string Notes)>(StringComparer.OrdinalIgnoreCase);
+        var reuseOn = options?.ProductionEconomyQaReuse == true;
+        var previous = reuseOn ? QaReuse.Load(context.WorkFolder) : null;
+        var rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // já tem um problema próprio; sem "falta o veredito" repetido
         foreach (var item in reviewed)
         {
             var file = (item?["arquivo"]?.ToString() ?? "").Replace('\\', '/');
             var status = (item?["status"]?.ToString() ?? "").ToUpperInvariant();
             if (!Statuses.Contains(status)) { problems.Add($"\"{file}\": status deve ser APROVADO, REVISAO ou REPROVADO."); continue; }
+            // Parecer reaproveitado (correção): só para arquivo idêntico, mesmos critérios e mesmas dependências do plano.
+            if (item?["reaproveitado"]?.GetValue<bool>() == true)
+            {
+                var full = Path.Combine(context.WorkFolder, file.Replace('/', Path.DirectorySeparatorChar));
+                var why = !reuseOn ? "o reaproveitamento do parecer está desligado (Bast:ProductionEconomyQaReuse)"
+                    : !File.Exists(full) ? "arquivo não encontrado"
+                    : QaReuse.WhyNot(previous, context.WorkFolder, file, await QaReuse.Sha256Async(full, ct));
+                if (why is not null)
+                {
+                    problems.Add($"\"{file}\": parecer não pode ser reaproveitado ({why}); revise o arquivo.");
+                    rejected.Add(file);
+                    continue;
+                }
+            }
+
             var notes = string.Join(" ", (item?["problemas"] as JsonArray ?? []).Select(p => $"{p?["t"]} s: {p?["descricao"]}"));
             verdicts[file] = (status, notes);
         }
 
-        foreach (var final in finals.Where(f => !verdicts.ContainsKey(f))) problems.Add($"Falta o veredito de {final}.");
+        foreach (var final in finals.Where(f => !verdicts.ContainsKey(f) && !rejected.Contains(f))) problems.Add($"Falta o veredito de {final}.");
 
         var redo = new List<string>();
         foreach (var item in report?["refazer"] as JsonArray ?? [])
@@ -65,6 +83,19 @@ public sealed class VisualQaStep : IExternalStep
 
         var summary = string.Join("; ", verdicts.Select(v => $"{Path.GetFileName(v.Key)} {v.Value.Status}")) +
                       (redo.Count > 0 ? $"; refazer: {string.Join(", ", redo.Distinct())}" : "");
+        if (reuseOn && problems.Count == 0)
+        {
+            // Guarda o SHA-256 de cada arquivo revisto: base do reaproveitamento numa próxima correção.
+            var hashes = new Dictionary<string, (string Sha, string Status)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (file, verdict) in verdicts)
+            {
+                var full = Path.Combine(context.WorkFolder, file.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(full)) hashes[file] = (await QaReuse.Sha256Async(full, ct), verdict.Status);
+            }
+
+            await QaReuse.SaveAsync(context.WorkFolder, hashes, ct);
+        }
+
         if (problems.Count > 0 || redo.Count > 0) return new(problems, summary) { Redo = redo.Distinct().ToList() };
 
         var bad = verdicts.Where(v => v.Value.Status != "APROVADO").ToList();

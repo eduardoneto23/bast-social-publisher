@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -41,6 +41,9 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
         Directory.CreateDirectory(projects);
         var (game, mic) = job.AudioTracks >= 3 ? (options.ProductionGameTrack, options.ProductionMicTrack) : (0, 0);
         var cam = (options.ProductionWebcam ?? "0,0,372,268").Split(',').Select(v => int.Parse(v.Trim(), CultureInfo.InvariantCulture)).ToArray();
+        // A webcam pode mudar de canto entre lives: o plano informa a área vista nos quadros ("webcam_area": [x, y, w, h]).
+        if (plan["webcam_area"] is JsonArray area && area.Count == 4 && area.All(v => v is JsonValue))
+            cam = area.Select(v => (int)Math.Round(v!.GetValue<double>())).ToArray();
 
         var done = new List<string>();
         foreach (var (clip, index) in clips.Select((c, i) => (c!, i + 1)))
@@ -53,10 +56,16 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
             var output = Path.Combine(folder, name + " - vertical.mp4");
             var edl = Path.ChangeExtension(output, null) + ".edl.json";
 
+            // Modelo aprovado "gancho → volta no tempo → payoff": trechos na ordem de montagem; sem "segmentos", o corte inteiro.
+            var segments = clip["segmentos"] is JsonNode segNode && Segments(segNode) is { Count: > 0 } segs ? segs : [(start, end)];
+            var speeds = Speeds(clip["velocidade"], segments.Count);
+            var finalSeconds = segments.Zip(speeds, (s, v) => (s.End - s.Start) / v).Sum();
+            bool InSegments(double a, double b) => segments.Any(s => Math.Max(s.Start, a) < Math.Min(s.End, b));
+
             var captions = clip["falas"] is JsonArray falas && falas.Count > 0
                 ? falas.Select(f => new Caption(f!["start"]!.GetValue<double>(), f["end"]!.GetValue<double>(), f["text"]!.ToString())).ToList()
                 : CaptionsFromWords(words, start, end, ducked);
-            captions = captions.Where(c => c.End > start && c.Start < end && !ducked.Any(d => Math.Max(d.Start, c.Start) < Math.Min(d.End, c.End))).ToList();
+            captions = captions.Where(c => InSegments(c.Start, c.End) && !ducked.Any(d => Math.Max(d.Start, c.Start) < Math.Min(d.End, c.End))).ToList();
 
             if (!(File.Exists(output) && File.Exists(edl)))
             {
@@ -67,7 +76,7 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
                     ["output"] = output,
                     ["mode"] = "vertical",
                     ["profile"] = "BAST_VERTICAL_V1",
-                    ["segments"] = new JsonArray(new JsonArray(start, end)),
+                    ["segments"] = new JsonArray(segments.Select(s => (JsonNode)new JsonArray(s.Start, s.End)).ToArray()),
                     ["game_track"] = game,
                     ["mic_track"] = mic,
                     ["cam"] = new JsonObject { ["x"] = cam[0], ["y"] = cam[1], ["w"] = cam[2], ["h"] = cam[3] },
@@ -81,6 +90,24 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
                     ["fonts_dir"] = "C:/Windows/Fonts",
                 };
                 if (clip["foco"] is JsonArray focus && focus.Count > 0) renderPlan["focus"] = focus.DeepClone();
+                if (clip["segmentos"] is not null)
+                {
+                    // Estilo aprovado do modelo: gancho em Impact amarelo; câmera lenta, textos e flashback por trecho.
+                    renderPlan["profile_overrides"] = new JsonObject { ["hook"] = new JsonObject { ["font"] = "Impact", ["size"] = 76, ["seconds"] = 3.0 } };
+                    renderPlan["segment_speed"] = new JsonArray(speeds.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray());
+                    var flashbacks = (clip["flashback"] as JsonArray ?? []).Select(n => n is JsonValue ? (int?)n.GetValue<int>() : null).ToHashSet();
+                    renderPlan["segment_fx"] = new JsonArray(Enumerable.Range(0, segments.Count)
+                        .Select(k => flashbacks.Contains(k) ? new JsonObject { ["rewind"] = true, ["seconds"] = 0.6 } : null).ToArray());
+                    renderPlan["segment_texts"] = new JsonArray((clip["textos_trecho"] as JsonArray ?? [])
+                        .Where(t => t?["trecho"] is not null && t["texto"] is not null)
+                        .Select(t => (JsonNode)new JsonObject
+                        {
+                            ["segment"] = t!["trecho"]!.GetValue<int>(),
+                            ["text"] = t["texto"]!.ToString(),
+                            ["seconds"] = t["segundos"]?.GetValue<double>() ?? 1.8,
+                            ["delay"] = t["atraso"]?.GetValue<double>() ?? 0.0,
+                        }).ToArray());
+                }
 
                 var planPath = Path.Combine(folder, $"{name} - plano-render.json");
                 await File.WriteAllTextAsync(planPath, renderPlan.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
@@ -90,7 +117,7 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
                     Path.Combine(folder, $"{name} - previa.png")], ct);
                 if (!preview.Ok) context.Log($"Prévia de {name} não gerada: {preview.ErrorSummary}", ProductionLogLevel.Warning);
 
-                context.Log($"Renderizando {name} ({end - start:0} s).", program: "render.py/ffmpeg", file: Path.GetFileName(output));
+                context.Log($"Renderizando {name} ({finalSeconds:0} s, {segments.Count} trecho(s)).", program: "render.py/ffmpeg", file: Path.GetFileName(output));
                 var result = await tools.RunScriptAsync("render.py", [planPath], ct);
                 if (!result.Ok || !File.Exists(output)) throw new ProductionStepException($"O render de {name} falhou: {result.ErrorSummary}", retry: true);
             }
@@ -116,7 +143,7 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
             if (plan["hashtags"] is JsonArray tags && tags.Count > 0) metadata.AppendLine(string.Join(' ', tags.Select(t => t?.ToString())));
             await File.WriteAllTextAsync(Path.ChangeExtension(output, null) + ".txt", metadata.ToString(), new UTF8Encoding(true), ct);
 
-            done.Add($"{name} ({end - start:0} s, {captions.Count} legenda(s))");
+            done.Add($"{name} ({finalSeconds:0} s, {segments.Count} trecho(s), {captions.Count} legenda(s))");
             context.ReportProgress(index * 100 / clips.Count);
         }
 
@@ -124,6 +151,18 @@ public sealed class VerticalEditStep(IProductionTools tools, BastOptions options
     }
 
     private static string Seconds(double s) => s.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>"segmentos" do vertical: [[início, fim], ...] na ordem de montagem (inválidos são ignorados).</summary>
+    public static List<(double Start, double End)> Segments(JsonNode? node) =>
+        (node as JsonArray ?? []).OfType<JsonArray>().Where(p => p.Count == 2 && p.All(v => v is JsonValue))
+            .Select(p => (p[0]!.GetValue<double>(), p[1]!.GetValue<double>())).ToList();
+
+    /// <summary>"velocidade" alinhada aos segmentos (1 = normal, 0.4 = câmera lenta); o que faltar vale 1.</summary>
+    public static List<double> Speeds(JsonNode? node, int count)
+    {
+        var raw = (node as JsonArray ?? []).Select(v => v is JsonValue ? v.GetValue<double>() : 1.0).ToList();
+        return Enumerable.Range(0, count).Select(k => k < raw.Count && raw[k] > 0 ? raw[k] : 1.0).ToList();
+    }
 
     private static List<(double Start, double End)> Ranges(JsonNode? node) =>
         (node as JsonArray ?? []).OfType<JsonArray>().Where(p => p.Count == 2)

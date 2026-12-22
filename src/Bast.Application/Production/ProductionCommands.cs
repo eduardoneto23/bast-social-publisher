@@ -25,6 +25,24 @@ public sealed class ProductionCommands(IDbContextFactory<BastDbContext> factory,
     /// </summary>
     public async Task<(CommandResult Result, string Message, IReadOnlyList<string> Problems)> CompleteExternalAsync(Guid jobId, string stepName, CancellationToken ct)
     {
+        // Duas entregas do mesmo job ao mesmo tempo (duas sessões do Claude) são conferidas uma depois da outra: a
+        // segunda vê a etapa já concluída em vez de completar e conferir o plano em paralelo.
+        var gate = CompleteGates.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await CompleteExternalCoreAsync(jobId, stepName, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> CompleteGates = new();
+
+    private async Task<(CommandResult Result, string Message, IReadOnlyList<string> Problems)> CompleteExternalCoreAsync(Guid jobId, string stepName, CancellationToken ct)
+    {
         await using var db = await factory.CreateDbContextAsync(ct);
         var job = await db.ProductionJobs.Include(j => j.Steps).FirstOrDefaultAsync(j => j.Id == jobId, ct);
         if (job is null) return (CommandResult.NotFound, "Job não encontrado.", []);

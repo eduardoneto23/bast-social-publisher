@@ -1,0 +1,10 @@
+{
+  "name": "bast-capas",
+  "private": true,
+  "description": "Montagem local das capas do BAST (fundo, personagem recortado e texto) com Sharp.",
+  "type": "module",
+  "engines": { "node": ">=20.9.0" },
+  "dependencies": {
+    "sharp": "0.35.6"
+  }
+}

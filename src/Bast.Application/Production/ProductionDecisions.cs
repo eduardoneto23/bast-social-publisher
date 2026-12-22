@@ -13,7 +13,8 @@ namespace Bast.Application.Production;
 /// interruptor "Publicar automaticamente o que for APROVADO" ligado, um job sem nenhuma pendência é aprovado e
 /// liberado sozinho; com qualquer alerta, espera a decisão.
 /// </summary>
-public sealed class ProductionDecisions(IDbContextFactory<BastDbContext> factory, Workspace workspace, TimeProvider time)
+public sealed class ProductionDecisions(IDbContextFactory<BastDbContext> factory, Workspace workspace, TimeProvider time,
+    ProductionCleanup? cleanup = null)
 {
     public static readonly string[] ReprocessableSteps =
         [SelectionStep.StepName, HorizontalEditStep.StepName, VerticalEditStep.StepName, ThumbnailStep.StepName];
@@ -203,7 +204,26 @@ public sealed class ProductionDecisions(IDbContextFactory<BastDbContext> factory
             ["excluidos"] = new JsonArray(exclude.Select(e => (JsonNode)e).ToArray()),
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
         ProductionJournal.Add(db, job.Id, now, ProductionLogLevel.Info, "liberacao", $"{who}: {string.Join(", ", released)}.");
-        return (CommandResult.Done, $"Liberado: {released.Count} vídeo(s) nas pastas de envio; a agenda publica nos próximos horários.");
+
+        // Os vídeos já estão copiados nas pastas de envio: gravação e pasta de trabalho vão para a lixeira do disco.
+        var cleaned = "";
+        if (cleanup?.Enabled == true)
+        {
+            var moved = cleanup.MoveToTrash(job, out var issues);
+            if (moved.Count > 0)
+            {
+                ProductionJournal.Add(db, job.Id, now, ProductionLogLevel.Info, "limpeza",
+                    $"Gravação e arquivos de edição movidos para a lixeira (apagados de vez em {cleanup.Days} dias): {string.Join(", ", moved.Select(Path.GetFileName))}.");
+                cleaned = " A gravação e os arquivos de edição foram para a BAST LIXEIRA.";
+            }
+
+            if (issues.Count > 0)
+            {
+                ProductionJournal.Add(db, job.Id, now, ProductionLogLevel.Warning, "limpeza", "Não foi possível mover para a lixeira: " + string.Join("; ", issues));
+            }
+        }
+
+        return (CommandResult.Done, $"Liberado: {released.Count} vídeo(s) nas pastas de envio; a agenda publica nos próximos horários.{cleaned}");
     }
 
     /// <summary>

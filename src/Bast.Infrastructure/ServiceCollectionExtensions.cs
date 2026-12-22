@@ -40,7 +40,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ISecretStore, DpapiSecretStore>();
         services.AddSingleton<IPublicFileShare, CloudflaredFileShare>();
         services.AddSingleton<IVideoCompactor, FfmpegVideoCompactor>();
+        services.AddSingleton<ICoverFrameFinder, FfmpegCoverFrameFinder>();
+        services.AddSingleton<Bast.Application.Runway.IRunwayMedia, FfmpegRunwayMedia>();
         services.AddSingleton<AccountService>();
+        // Provedores de distribuição: roteamento por rede, disjuntor, eventos, métricas e resolução manual.
+        services.AddSingleton<ProviderRouting>();
+        services.AddSingleton<ProviderReliability>();
+        services.AddSingleton<PublishingMetrics>();
+        services.AddSingleton<ReconciliationCommands>();
+        services.AddSingleton<TestPublication>();
         services.AddSingleton<IConnectorRegistry, ConnectorRegistry>();
         services.AddSingleton<SchedulingService>();
         services.AddSingleton<FolderSync>();
@@ -63,7 +71,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<Bast.Application.Production.RecordingScanner>();
         services.AddSingleton<Bast.Application.Production.ProductionRunner>();
         services.AddSingleton<Bast.Application.Production.ProductionCommands>();
+        services.AddSingleton<Bast.Application.Production.ProductionCleanup>();
         services.AddSingleton<Bast.Application.Production.ProductionDecisions>();
+        services.AddSingleton<Bast.Application.Production.ReviewFolder>();
 
         // Desempenho: métricas dos vídeos publicados e padrões para as próximas escolhas.
         services.AddSingleton<Bast.Application.Performance.PerformanceCollector>();
@@ -83,6 +93,19 @@ public sealed class DatabaseInitializer(IDbContextFactory<BastDbContext> factory
     {
         workspace.EnsureCreated();
         await using var db = await factory.CreateDbContextAsync(ct);
+
+        // Antes de mudar a estrutura do banco, uma cópia completa e consistente (VACUUM INTO) em SYSTEM\backups.
+        var pending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
+        var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToList();
+        if (pending.Count > 0 && applied.Count > 0 && File.Exists(workspace.DatabasePath))
+        {
+            var folder = Path.Combine(workspace.SystemPath, "backups");
+            Directory.CreateDirectory(folder);
+            var target = Path.Combine(folder, $"bast-antes-{pending[^1]}-{DateTime.UtcNow:yyyyMMddHHmmss}.db");
+            // O destino vai como parâmetro (o SQLite aceita qualquer expressão de texto em VACUUM INTO).
+            await db.Database.ExecuteSqlAsync($"VACUUM INTO {target}", ct);
+        }
+
         await db.Database.MigrateAsync(ct);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct);
         await db.Database.ExecuteSqlRawAsync("PRAGMA synchronous=FULL;", ct);

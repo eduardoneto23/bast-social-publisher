@@ -1,0 +1,8 @@
+{
+  "name": "bast-dev-tools",
+  "private": true,
+  "description": "Ferramentas de desenvolvimento do BAST: ccusage (relatório de tokens dos logs do Claude Code).",
+  "devDependencies": {
+    "ccusage": "20.1.2"
+  }
+}

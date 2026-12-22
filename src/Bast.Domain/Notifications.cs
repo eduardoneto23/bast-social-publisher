@@ -17,6 +17,10 @@ public enum NotificationKind
     RadarDaily,
     /// <summary>Estúdio de Ideias: gravação detectada, cena faltando, vídeo aguardando aprovação.</summary>
     StudioAlert,
+    /// <summary>Alertas críticos do envio (provedor desconectado, disjuntor, publicação bloqueada), agrupados por ciclo.</summary>
+    ProviderAlert,
+    /// <summary>Runway (vídeo por IA): pedido pronto, recusado ou com erro.</summary>
+    RunwayAlert,
 }
 
 /// <summary>

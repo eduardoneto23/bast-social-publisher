@@ -418,6 +418,108 @@ namespace Bast.Infrastructure.Persistence.Migrations
                     b.ToTable("production_steps", (string)null);
                 });
 
+            modelBuilder.Entity("Bast.Domain.ProviderHealth", b =>
+                {
+                    b.Property<string>("Provider")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Circuit")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ConsecutiveFailures")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("LastFailedPublicationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastFailureAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastSuccessAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastValidatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastValidationError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("OpenUntilUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("OpenedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ProbeStartedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Provider");
+
+                    b.ToTable("provider_health", (string)null);
+                });
+
+            modelBuilder.Entity("Bast.Domain.ProviderSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BackoffBaseSeconds")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BackoffMaxMinutes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BreakerCooldownMinutes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BreakerFailureThreshold")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("BufferAutoResendAfterVerifiedAbsence")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("InstagramProvider")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("JitterPercent")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MediaRejectedBackoffMinutes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MediaRejectedMaxAttempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReconcileMaxChecks")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReconcileMaxHours")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TikTokProvider")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("provider_settings", (string)null);
+                });
+
             modelBuilder.Entity("Bast.Domain.Publication", b =>
                 {
                     b.Property<Guid>("Id")
@@ -433,6 +535,9 @@ namespace Bast.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ErrorCategory")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ExternalId")
                         .HasColumnType("TEXT");
 
@@ -441,6 +546,9 @@ namespace Bast.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("IdempotencyKey")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastCheckedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("LastError")
@@ -460,6 +568,18 @@ namespace Bast.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Provider")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("ProviderPinned")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProviderStatus")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ReconcileChecks")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("ScheduledAtUtc")
                         .HasColumnType("TEXT");
 
@@ -472,6 +592,12 @@ namespace Bast.Infrastructure.Persistence.Migrations
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("SubmittedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("UncertainSinceUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAtUtc")
@@ -518,6 +644,9 @@ namespace Bast.Infrastructure.Persistence.Migrations
                     b.Property<int>("Number")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("Provider")
+                        .HasColumnType("TEXT");
+
                     b.Property<Guid>("PublicationId")
                         .HasColumnType("TEXT");
 
@@ -534,6 +663,44 @@ namespace Bast.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("publication_attempts", (string)null);
+                });
+
+            modelBuilder.Entity("Bast.Domain.PublishingEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Platform")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Provider")
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("PublicationId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PublicationId");
+
+                    b.HasIndex("Kind", "AtUtc");
+
+                    b.ToTable("publishing_events", (string)null);
                 });
 
             modelBuilder.Entity("Bast.Domain.RadarRun", b =>

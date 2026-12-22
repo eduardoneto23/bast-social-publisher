@@ -21,6 +21,9 @@ const PUB_STATE = {
   Failed: ['Falhou', 'bad'],
   Cancelled: ['Cancelado', ''],
   Unknown: ['Sem confirmação', 'warn'],
+  ProviderQueued: ['Na fila do provedor', 'info'],
+  ManualRequired: ['Ação manual', 'warn'],
+  NeedsReconciliation: ['Bloqueada: conferir', 'bad'],
 };
 
 const VIDEO_STATE = {
@@ -68,7 +71,20 @@ const NOTIFICATION_KIND = {
   ImportIssue: 'Pasta com problema',
   TimeNeeded: 'Aguardando horário',
   Test: 'Teste',
+  RunwayAlert: 'Runway',
 };
+
+// Estado de um pedido ao Runway (runway.json da pasta) e a ordem em que aparecem: o que precisa de você primeiro.
+const RUNWAY_STATE = {
+  'pedido-invalido': ['Corrigir pedido', 'warn', 0],
+  erro: ['Erro', 'bad', 1],
+  processando: ['Gerando', 'info', 2],
+  enviando: ['Enviando', 'info', 3],
+  aguardando: ['Aguardando', 'warn', 4],
+  novo: ['Na fila', 'info', 5],
+  pronto: ['Pronto', 'ok', 6],
+};
+const RUNWAY_BALANCE_MS = 5 * 60 * 1000;
 
 const state = {
   tab: 'overview',
@@ -204,7 +220,7 @@ function derive(data) {
   const failed = [];
   for (const video of videos) {
     for (const publication of video.publications) {
-      if (publication.state === 'Unknown') unknown.push({ video, publication });
+      if (publication.state === 'Unknown' || publication.state === 'NeedsReconciliation') unknown.push({ video, publication });
       if (publication.state === 'Failed') failed.push({ video, publication });
     }
   }
@@ -221,12 +237,19 @@ function derive(data) {
 
 async function refresh() {
   try {
-    const [health, queue, issues, accounts, schedule, telegram, notifications, production, radar] = await Promise.all([
+    const [health, queue, issues, accounts, schedule, telegram, notifications, production, radar, runway] = await Promise.all([
       api('/api/health'), api('/api/queue'), api('/api/import-issues'), api('/api/accounts'),
       api('/api/settings/schedule'), api('/api/connect/telegram/status'), api('/api/notifications'),
       api('/api/production'), api('/api/radar'),
+      // Runway: só a pasta local (sem chamar o Runway). Serviço antigo sem a rota: o cartão some.
+      api('/api/runway').catch(() => null),
     ]);
-    state.data = { health, queue, issues, accounts, schedule, telegram, notifications, production, radar };
+    state.data = { health, queue, issues, accounts, schedule, telegram, notifications, production, radar, runway };
+    // Saldo do Runway: consulta o Runway, então só com a aba Contas aberta e no máximo a cada 5 minutos.
+    if (state.tab === 'accounts' && runway && runway.connected
+      && (!state.runwayBalance || Date.now() - state.runwayBalance.at > RUNWAY_BALANCE_MS)) {
+      await loadRunwayBalance();
+    }
     // Desempenho: só quando a aba está aberta (a análise roda a cada consulta).
     if (state.tab === 'performance') {
       try { state.performance = await api('/api/performance'); } catch (error) { state.performance = { error: error.message }; }
@@ -254,6 +277,7 @@ function publicationRow(publication) {
   const [label, kind] = waitingYou ? ['Aguardando você', 'warn'] : PUB_STATE[publication.state] || [publication.state, ''];
   const detail = [];
   if (publication.simulated) detail.push('simulação');
+  if (publication.provider === 'Buffer') detail.push('via Buffer');
   if (publication.attemptCount > 1) detail.push(`${publication.attemptCount} tentativas`);
   if (publication.state === 'RetryWait' && publication.nextRetryAtUtc) detail.push(`próxima tentativa ${relative(publication.nextRetryAtUtc)}`);
   if (publication.state === 'Published' && publication.completedAtUtc) detail.push(fmtDateTime(publication.completedAtUtc));
@@ -280,7 +304,8 @@ function publicationRow(publication) {
           }),
           confirmButton('skip:' + publication.id, 'Não vou publicar', 'Não publicar no TikTok?',
             () => act(() => api(`/api/publications/${publication.id}/manual`, 'POST', { published: false }), r => r.message)))
-        : null));
+        : null,
+      typeof providerActions === 'function' ? providerActions(publication) : null));
 }
 
 function videoItem(video, options = {}) {
@@ -767,8 +792,74 @@ function renderAccounts() {
       }))
       : h('div', { class: 'small muted' }, 'Para conectar, rode no PowerShell: ', h('code', { text: 'scripts\\connect-telegram.ps1' })));
 
-  return [networks, telegram,
+  return [networks, telegram, renderRunway(),
     h('p', { class: 'muted small', text: 'Senhas, tokens e chaves nunca aparecem aqui. A conexão é feita pelos scripts, que entregam as credenciais direto ao serviço.' })];
+}
+
+async function loadRunwayBalance() {
+  try {
+    const status = await api('/api/connect/runway/status?balance=true');
+    state.runwayBalance = { at: Date.now(), value: status.creditBalance, message: status.message };
+  } catch (error) {
+    state.runwayBalance = { at: Date.now(), value: null, message: error.message };
+  }
+}
+
+/** Runway (vídeo por IA): conexão, saldo, gasto do dia e os pedidos da pasta 00 - RUNWAY. */
+function renderRunway() {
+  const runway = state.data.runway;
+  if (!runway) return null;
+  const credits = n => `${Math.round(n)} crédito${Math.round(n) === 1 ? '' : 's'} (US$ ${(n / 100).toFixed(2).replace('.', ',')})`;
+
+  if (!runway.connected) {
+    return card('Runway (vídeo por IA)',
+      h('div', { class: 'row' }, h('div', { class: 'title', text: 'Não conectado' }), pill('Desconectado', '')),
+      h('div', { class: 'small muted' }, 'Para conectar, rode no PowerShell: ', h('code', { text: 'scripts\\connect-runway.ps1' })),
+      h('div', { class: 'small muted' }, 'Depois, cada pedido é uma pasta em ', h('code', { text: runway.folder }), ' com um pedido.txt (veja o LEIA-ME.txt de lá).'));
+  }
+
+  const balance = state.runwayBalance;
+  const daily = runway.dailyCredits;
+  const percent = daily > 0 ? Math.min(100, Math.round(runway.spentToday * 100 / daily)) : 100;
+  const summary = h('div', { class: 'item' },
+    h('div', { class: 'row' },
+      h('div', {},
+        h('div', { class: 'title', text: balance && balance.value != null ? `Saldo: ${credits(balance.value)}` : 'Conectado' }),
+        balance && balance.value == null && balance.message ? h('div', { class: 'small muted', text: balance.message }) : null),
+      pill('Conectado', 'ok')),
+    h('div', { class: 'small', text: daily > 0
+      ? `Gasto hoje: ${credits(runway.spentToday)} de ${credits(daily)}. Teto por pedido: ${credits(runway.maxCreditsPerRequest)}.`
+      : 'Desligado na configuração (Runway:DailyCredits = 0).' }),
+    progressBar(percent),
+    h('div', { class: 'form-actions' }, h('button', {
+      class: 'button', type: 'button', text: 'Atualizar saldo',
+      onclick: () => act(async () => { await loadRunwayBalance(); }, () => state.runwayBalance.message),
+    })));
+
+  const requests = [...runway.requests]
+    .sort((a, b) => ((RUNWAY_STATE[a.state] || [, , 9])[2] - (RUNWAY_STATE[b.state] || [, , 9])[2]) || a.folder.localeCompare(b.folder, 'pt-BR'));
+  const shown = requests.slice(0, 15);
+  const list = shown.length
+    ? shown.map(r => {
+      const [label, kind] = RUNWAY_STATE[r.state] || [r.state, ''];
+      const cost = r.charged != null ? `${credits(r.charged)} cobrados` : r.credits ? `~${credits(r.credits)} previstos` : null;
+      return h('div', { class: 'item' },
+        h('div', { class: 'row' },
+          h('div', {},
+            h('div', { class: 'title', text: r.folder }),
+            h('div', { class: 'small muted', text: [r.model, cost].filter(Boolean).join(' · ') })),
+          pill(label, kind)),
+        r.message ? h('div', { class: r.state === 'erro' || r.state === 'pedido-invalido' ? 'error-text' : 'small', text: r.message }) : null,
+        r.state === 'processando' && r.progress != null
+          ? progressBar(Math.round(r.progress * 100))
+          : null);
+    })
+    : [emptyText('Nenhum pedido. Crie uma pasta com um pedido.txt para pedir um gancho, um b-roll ou uma edição.')];
+
+  return card('Runway (vídeo por IA)', summary, list,
+    requests.length > shown.length ? h('div', { class: 'small muted', text: `E mais ${requests.length - shown.length} pedido(s) na pasta.` }) : null,
+    h('div', { class: 'item small muted' }, 'Pedidos e resultados em ', h('code', { text: runway.folder }),
+      '. Nada daqui é publicado sozinho: confira o resultado e leve para 00 - THUMB VERTICAL ou 00 - THUMB.'));
 }
 
 function renderSchedule() {
@@ -1152,8 +1243,31 @@ function renderProduction() {
           h('div', {}, h('div', { class: 'title', text: r.fileName }), h('div', { class: 'muted small', text: r.detail })),
           pill(r.state, RECORDING_STATE[r.state] || ''))))
       : emptyText('Nenhum arquivo na pasta de gravações.')),
+    reviewFolderCard(p.review),
     card('Jobs de produção', p.jobs.length ? p.jobs.map(job => productionJob(job, p.runningJobId)) : emptyText('Nenhuma gravação recebida ainda.')),
   ];
+}
+
+/**
+ * Pasta de revisão: os vídeos prontos ficam em _REVISAO\Horizontais e \Verticais. O usuário apaga o que não quer e
+ * conclui aqui: o que sobrou é aprovado e liberado (com descrição e thumbnail); job com tudo apagado é reprovado.
+ */
+function reviewFolderCard(review) {
+  if (!review || !review.folder) return null;
+  const total = review.horizontals + review.verticals;
+  const summary = total || review.removed
+    ? `${review.horizontals} horizontal(is) e ${review.verticals} vertical(is) na pasta`
+      + (review.removed ? ` · ${review.removed} apagado(s) (ficam de fora)` : '') + ` · ${review.jobs} gravação(ões)`
+    : 'Nenhum vídeo pronto esperando revisão.';
+  return card('Pasta de revisão',
+    h('p', { class: 'small', text: `Assista os vídeos em ${review.folder}\\Horizontais e \\Verticais, apague os que não quer publicar e clique em Concluir revisão. O que sobrar vai para as pastas de envio com título, descrição e thumbnail, e a agenda publica nos próximos horários. Apagar ali não apaga o original.` }),
+    h('div', { class: 'row' },
+      h('div', { class: 'small muted', text: summary }),
+      review.jobs
+        ? confirmButton('review-finish', 'Concluir revisão da pasta',
+          `Liberar para publicação os ${total} vídeo(s) que continuam na pasta? ${review.removed ? `Os ${review.removed} apagado(s) ficam de fora. ` : ''}Uma gravação com todos os vídeos apagados é reprovada.`,
+          () => act(() => api('/api/production/review/finish', 'POST'), r => r.message), 'primary')
+        : null));
 }
 
 // ---------- Radar de Conteúdo ----------
@@ -1461,6 +1575,8 @@ const RENDERERS = {
   accounts: renderAccounts,
   schedule: renderSchedule,
   notifications: renderNotifications,
+  // Buffer e provedores (buffer.js).
+  buffer: () => renderBuffer(),
 };
 
 // ---------- montagem ----------
@@ -1520,7 +1636,7 @@ function render(force) {
   const watching = document.querySelector('.deliverables:hover')
     || [...document.querySelectorAll('.deliverables video')].some(v => !v.paused)
     // Nem enquanto o usuário digita nos formulários do Radar (tags, horário).
-    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area, #tab-performance form'));
+    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area, #tab-performance form, #tab-buffer form'));
   if ((state.tab !== 'schedule' || !state.scheduleDirty || force) && (!pickingTime || force) && (!readingChart || force) && (!watching || force)) {
     const panel = document.getElementById('tab-' + state.tab);
     const scroll = window.scrollY;

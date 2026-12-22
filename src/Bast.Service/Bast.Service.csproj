@@ -5,6 +5,8 @@
     <ProjectReference Include="..\Bast.Connectors.YouTube\Bast.Connectors.YouTube.csproj" />
     <ProjectReference Include="..\Bast.Connectors.Meta\Bast.Connectors.Meta.csproj" />
     <ProjectReference Include="..\Bast.Notifications.Telegram\Bast.Notifications.Telegram.csproj" />
+    <ProjectReference Include="..\Bast.Connectors.Buffer\Bast.Connectors.Buffer.csproj" />
+    <ProjectReference Include="..\Bast.Connectors.Runway\Bast.Connectors.Runway.csproj" />
   </ItemGroup>
 
   <!-- Scripts da produção ao lado do serviço (pasta "producao"): o serviço não depende do repositório para rodar. -->

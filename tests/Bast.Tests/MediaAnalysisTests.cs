@@ -51,6 +51,7 @@ public sealed class FakeProductionTools : IProductionTools
             "presenca_camera.py" => (arguments[1], """{"seconds":[{"t":0,"face":true},{"t":1,"face":false}],"absent":[{"start":10,"end":14}]}"""),
             "nudez.py" => (arguments[1], Nudity ? """{"flags":[{"start":7,"end":9,"classes":["FEMALE_BREAST_EXPOSED"],"score":0.7}]}""" : """{"flags":[]}"""),
             "sinais.py" => (arguments[3], """{"black":[],"freeze":[],"scene_changes":[3.2,8.1],"voice_peaks":[{"t":4.0,"lufs":-12}]}"""),
+            "linha_do_tempo.py" => (arguments[1], """{"duracao_s":20,"blocos":[],"candidatos":[]}"""),
             "render.py" => RenderFake(arguments[0]),
             "qa.py" => (arguments[3], QaOutputs.Count > 0 ? QaOutputs.Dequeue() : QaApproved),
             _ => throw new InvalidOperationException(script),
@@ -150,7 +151,7 @@ public class MediaAnalysisTests
         await step.RunAsync(resumed, default);
 
         // Só o que faltava rodou: nada de extrair áudio, quadros ou transcrever de novo.
-        Assert.Equal(["nudez.py", "sinais.py"], tools.Calls);
+        Assert.Equal(["nudez.py", "sinais.py", "linha_do_tempo.py"], tools.Calls);
         Assert.Contains(logs, l => l.Contains("já feito, mantido"));
     }
 

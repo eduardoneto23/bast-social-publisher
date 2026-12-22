@@ -226,3 +226,5 @@ footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wr
 .plan-list a { overflow-wrap: anywhere; }
 .radar-filters { margin-top: 4px; }
 .tag-form { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; margin-top: 10px; display: grid; gap: 8px; }
+/* Aba Buffer */
+.caption-preview { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; max-height: 240px; overflow: auto; font-size: .85rem; }

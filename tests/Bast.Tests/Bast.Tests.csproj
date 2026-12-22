@@ -20,6 +20,8 @@
     <ProjectReference Include="..\..\src\Bast.Connectors.YouTube\Bast.Connectors.YouTube.csproj" />
     <ProjectReference Include="..\..\src\Bast.Connectors.Meta\Bast.Connectors.Meta.csproj" />
     <ProjectReference Include="..\..\src\Bast.Notifications.Telegram\Bast.Notifications.Telegram.csproj" />
+    <ProjectReference Include="..\..\src\Bast.Connectors.Buffer\Bast.Connectors.Buffer.csproj" />
+    <ProjectReference Include="..\..\src\Bast.Connectors.Runway\Bast.Connectors.Runway.csproj" />
   </ItemGroup>
 
 </Project>

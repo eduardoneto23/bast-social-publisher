@@ -24,6 +24,9 @@ public sealed class BastDbContext(DbContextOptions<BastDbContext> options) : DbC
     public DbSet<RadarVideoSnapshot> RadarVideoSnapshots => Set<RadarVideoSnapshot>();
     public DbSet<StudioProduction> StudioProductions => Set<StudioProduction>();
     public DbSet<PerformanceSnapshot> PerformanceSnapshots => Set<PerformanceSnapshot>();
+    public DbSet<ProviderSettings> ProviderSettings => Set<ProviderSettings>();
+    public DbSet<ProviderHealth> ProviderHealth => Set<ProviderHealth>();
+    public DbSet<PublishingEvent> PublishingEvents => Set<PublishingEvent>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -203,6 +206,35 @@ public sealed class BastDbContext(DbContextOptions<BastDbContext> options) : DbC
             e.Property(s => s.Mode).HasConversion<string>().HasMaxLength(20);
             e.Ignore(s => s.Platforms);
             e.Ignore(s => s.Days);
+        });
+
+        modelBuilder.Entity<ProviderSettings>(e =>
+        {
+            e.ToTable("provider_settings");
+            e.HasKey(s => s.Id);
+            e.Property(s => s.Id).ValueGeneratedNever();
+            e.Property(s => s.TikTokProvider).HasMaxLength(20);
+            e.Property(s => s.InstagramProvider).HasMaxLength(20);
+        });
+
+        modelBuilder.Entity<ProviderHealth>(e =>
+        {
+            e.ToTable("provider_health");
+            e.HasKey(h => h.Provider);
+            e.Property(h => h.Provider).HasMaxLength(20);
+            e.Property(h => h.Circuit).HasConversion<string>().HasMaxLength(20);
+        });
+
+        modelBuilder.Entity<PublishingEvent>(e =>
+        {
+            e.ToTable("publishing_events");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(30);
+            e.Property(x => x.Platform).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Provider).HasMaxLength(20);
+            e.Property(x => x.Detail).HasMaxLength(500);
+            e.HasIndex(x => new { x.Kind, x.AtUtc });
+            e.HasIndex(x => x.PublicationId);
         });
     }
 

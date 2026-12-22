@@ -3,7 +3,9 @@ using Bast.Application;
 using Bast.Application.Persistence;
 using Bast.Application.Production;
 using Bast.Application.Publishing;
+using Bast.Connectors.Buffer;
 using Bast.Connectors.Meta;
+using Bast.Connectors.Runway;
 using Bast.Connectors.YouTube;
 using Bast.Domain;
 using Bast.Infrastructure;
@@ -32,6 +34,7 @@ builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Ad
 builder.Services.AddBast(builder.Configuration);
 builder.Services.AddYouTubeConnector(builder.Configuration);
 builder.Services.AddMetaConnectors(builder.Configuration);
+builder.Services.AddBufferConnector(builder.Configuration);
 builder.Services.AddHostedService<StartupService>();
 builder.Services.AddHostedService<ImportWorker>();
 builder.Services.AddTelegramNotifications();
@@ -40,6 +43,8 @@ builder.Services.AddHostedService<NotificationWorker>();
 builder.Services.AddHostedService<ThreadsTokenWorker>();
 builder.Services.AddHostedService<TelegramButtonsWorker>();
 builder.Services.AddHostedService<ProductionWorker>();
+builder.Services.AddRunway(builder.Configuration);
+builder.Services.AddHostedService<RunwayWorker>();
 
 var app = builder.Build();
 
@@ -165,6 +170,9 @@ app.MapGet("/api/queue", async (IDbContextFactory<BastDbContext> factory, Cancel
                 p.ExternalId,
                 p.ExternalUrl,
                 p.Simulated,
+                provider = p.Provider,
+                p.ProviderStatus,
+                p.ErrorCategory,
             }),
         });
 });
@@ -447,6 +455,21 @@ app.MapDelete("/api/connect/telegram", (TelegramBot telegram) =>
     return Results.Ok(new { connected = false });
 });
 
+// Runway (vídeo por IA): a chave nunca é devolvida pela API. Os pedidos são feitos pela pasta 00 - RUNWAY.
+app.MapGet("/api/connect/runway/status", async (RunwayAuth runway, bool? balance, CancellationToken ct) =>
+    Results.Ok(await runway.StatusAsync(balance == true, ct)));
+
+app.MapPut("/api/connect/runway/key", async (RunwayKeyInput input, RunwayAuth runway, CancellationToken ct) =>
+    Results.Ok(await runway.SaveKeyAsync(input.Key, ct)));
+
+app.MapDelete("/api/connect/runway", (RunwayAuth runway) =>
+{
+    runway.Disconnect();
+    return Results.Ok(new { connected = false });
+});
+
+app.MapGet("/api/runway", (RunwayStudio studio) => Results.Ok(studio.GetOverview()));
+
 // Avisos mais recentes e a situação de cada um (enviado, aguardando, descartado).
 app.MapGet("/api/notifications", async (IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
 {
@@ -459,9 +482,11 @@ app.MapGet("/api/notifications", async (IDbContextFactory<BastDbContext> factory
 // ---------- Produção: gravações do OBS viram jobs com etapas ----------
 
 app.MapGet("/api/production", async (IDbContextFactory<BastDbContext> factory, Bast.Application.Production.RecordingScanner scanner,
-    Bast.Application.Production.ProductionRunner runner, Bast.Application.Production.IDiskSpace disk, BastOptions options, CancellationToken ct) =>
+    Bast.Application.Production.ProductionRunner runner, Bast.Application.Production.IDiskSpace disk, BastOptions options,
+    Bast.Application.Production.ReviewFolder review, CancellationToken ct) =>
 {
     await using var db = await factory.CreateDbContextAsync(ct);
+    var reviewStatus = await review.StatusAsync(sync: false, ct);
     var control = await db.ProductionControl.AsNoTracking().FirstOrDefaultAsync(c => c.Id == 1, ct);
     var jobs = await db.ProductionJobs.AsNoTracking().Include(j => j.Steps)
         .OrderByDescending(j => j.ReceivedAtUtc).Take(50).ToListAsync(ct);
@@ -482,6 +507,7 @@ app.MapGet("/api/production", async (IDbContextFactory<BastDbContext> factory, B
             reserveGb = options.ProductionReserveGb,
         },
         recordings = scanner.LastScan,
+        review = reviewStatus,
         jobs = jobs.Select(j => new
         {
             j.Id,
@@ -539,7 +565,7 @@ app.MapPost("/api/production/jobs/{id:guid}/{action}", async (Guid id, string ac
 });
 
 // Trabalho do Claude (tarefa agendada de produção): jobs autorizados cuja próxima etapa é feita por ele.
-app.MapGet("/api/production/claude", async (IDbContextFactory<BastDbContext> factory, ProductionPipeline pipeline, CancellationToken ct) =>
+app.MapGet("/api/production/claude", async (IDbContextFactory<BastDbContext> factory, ProductionPipeline pipeline, BastOptions options, CancellationToken ct) =>
 {
     await using var db = await factory.CreateDbContextAsync(ct);
     var control = await db.ProductionControl.AsNoTracking().FirstOrDefaultAsync(c => c.Id == 1, ct);
@@ -566,10 +592,30 @@ app.MapGet("/api/production/claude", async (IDbContextFactory<BastDbContext> fac
             // Ferramentas do repositório (recorte com IA, envio ao Canva), ao lado da pasta "publish" do serviço.
             toolsFolder = Directory.Exists(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "tools")))
                 ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "tools")) : null,
+            // Fluxo econômico (chaves por etapa; desligadas = fluxo anterior) e a versão de entrada para deduplicar.
+            economia = new { edicao = options.ProductionEconomyEditing, capas = options.ProductionEconomyThumbnails, qaReuso = options.ProductionEconomyQaReuse },
+            pacoteFolder = Path.Combine(job.WorkFolder!, ProductionFolders.Analysis, EditPackage.Folder),
+            inputVersion = ProductionClaims.Version(next.Name, next.Attempts, next.Error),
         });
     }
 
     return Results.Ok(new { stopped = false, work });
+});
+
+// Deduplicação: o despachante (ou a tarefa) reserva o trabalho antes de abrir uma sessão do modelo. 409 = outra
+// consulta já reservou esta versão (job, etapa e versão de entrada); a reserva vence em 2 h.
+app.MapPost("/api/production/jobs/{id:guid}/steps/{step}/claim", async (Guid id, string step, string? versao, string? dono,
+    IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
+{
+    await using var db = await factory.CreateDbContextAsync(ct);
+    var job = await db.ProductionJobs.AsNoTracking().Include(j => j.Steps).FirstOrDefaultAsync(j => j.Id == id, ct);
+    var current = job?.Steps.FirstOrDefault(s => s.Name == step);
+    if (job?.WorkFolder is null || current is null) return Results.NotFound(new { problems = new[] { "Job ou etapa não encontrados." } });
+    var version = ProductionClaims.Version(current.Name, current.Attempts, current.Error);
+    if (!string.IsNullOrWhiteSpace(versao) && versao != version)
+        return Results.Conflict(new { claimed = false, version, problems = new[] { "A versão de entrada mudou; consulte /api/production/claude de novo." } });
+    var ok = ProductionClaims.TryClaim(job.WorkFolder, step, version, string.IsNullOrWhiteSpace(dono) ? "?" : dono, DateTime.UtcNow, out var holder);
+    return ok ? Results.Ok(new { claimed = true, version }) : Results.Conflict(new { claimed = false, version, holder });
 });
 
 app.MapPost("/api/production/jobs/{id:guid}/steps/{step}/complete", async (Guid id, string step, ProductionCommands commands, CancellationToken ct) =>
@@ -622,7 +668,19 @@ app.MapPost("/api/production/jobs/{id:guid}/decision/{action}", async (Guid id, 
     };
 });
 
-app.MapGet("/api/production/jobs/{id:guid}/report", async (Guid id, IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
+// Pasta de revisão: os vídeos prontos em _REVISAO\Horizontais e \Verticais; concluir aprova e libera o que sobrou.
+app.MapGet("/api/production/review", async (Bast.Application.Production.ReviewFolder review, CancellationToken ct) =>
+    Results.Ok(await review.StatusAsync(sync: true, ct)));
+
+app.MapPost("/api/production/review/finish", async (Bast.Application.Production.ReviewFolder review, CancellationToken ct) =>
+{
+    var (result, message) = await review.FinishAsync(ct);
+    return result == Bast.Application.Production.CommandResult.Done
+        ? Results.Ok(new { message })
+        : Results.BadRequest(new { problems = new[] { message } });
+});
+
+app.MapGet("/api/production/jobs/{id:guid}/report",async (Guid id, IDbContextFactory<BastDbContext> factory, CancellationToken ct) =>
 {
     await using var db = await factory.CreateDbContextAsync(ct);
     var work = await db.ProductionJobs.AsNoTracking().Where(j => j.Id == id).Select(j => j.WorkFolder).FirstOrDefaultAsync(ct);
@@ -866,6 +924,9 @@ app.MapPost("/api/production/stop", async (StopInput? input, Bast.Application.Pr
 app.MapPost("/api/production/release", async (Bast.Application.Production.ProductionCommands commands, CancellationToken ct) =>
     Results.Ok(new { message = await commands.ReleaseStopAsync(ct) }));
 
+// Buffer e provedores de distribuição (BufferEndpoints.cs).
+app.MapBufferEndpoints();
+
 app.Run();
 
 static async Task<IResult> TelegramCallAsync(Func<Task<TelegramResult>> call)
@@ -915,6 +976,7 @@ public sealed record VideoTimeInput(string LocalTime);
 public sealed record ThreadsAppInput(string AppId, string AppSecret, string RedirectUri);
 public sealed record ThreadsCodeInput(string RedirectedUrl);
 public sealed record TelegramTokenInput(string Token);
+public sealed record RunwayKeyInput(string? Key);
 public sealed record TelegramLinkInput(string Code);
 public sealed record StopInput(string? Reason);
 public sealed record RadarBeginInput(string? Trigger);

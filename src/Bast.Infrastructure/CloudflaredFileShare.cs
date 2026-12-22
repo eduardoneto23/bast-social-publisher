@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -11,7 +12,9 @@ namespace Bast.Infrastructure;
 
 /// <summary>
 /// Servidor HTTP local que entrega um único arquivo, num caminho aleatório, só em 127.0.0.1.
-/// Qualquer outro caminho responde 404. Não lista pastas e não aceita envio.
+/// Qualquer outro caminho responde 404. Não lista pastas e não aceita envio. Atende pedidos parciais
+/// (<c>Range: bytes=início-fim</c>, resposta 206), que plataformas usam para baixar vídeo em pedaços ou retomar.
+/// Cada pedido é contado (bytes, tempo, completo ou interrompido) para o diagnóstico de busca do vídeo.
 /// </summary>
 public sealed class SingleFileServer : IDisposable
 {
@@ -19,10 +22,15 @@ public sealed class SingleFileServer : IDisposable
     private readonly string _filePath;
     private readonly string _contentType;
     private readonly CancellationTokenSource _stop = new();
+    private readonly Action<string>? _log;
     private int _downloads;
+    private int _requests;
+    private int _aborted;
+    private long _bytesSent;
 
-    private SingleFileServer(HttpListener listener, int port, string filePath)
+    private SingleFileServer(HttpListener listener, int port, string filePath, Action<string>? log)
     {
+        _log = log;
         _listener = listener;
         _filePath = filePath;
         Port = port;
@@ -41,10 +49,20 @@ public sealed class SingleFileServer : IDisposable
     /// <summary>Caminho secreto do arquivo, com a barra inicial.</summary>
     public string PathAndName { get; }
 
-    /// <summary>Quantas vezes o arquivo foi entregue por completo.</summary>
+    /// <summary>Quantas vezes o arquivo (ou o trecho pedido) foi entregue por completo.</summary>
     public int Downloads => Volatile.Read(ref _downloads);
 
-    public static SingleFileServer Start(string filePath)
+    /// <summary>Pedidos ao caminho do arquivo (GET e HEAD).</summary>
+    public int Requests => Volatile.Read(ref _requests);
+
+    /// <summary>Entregas interrompidas no meio (quem baixava desistiu ou a conexão caiu).</summary>
+    public int Aborted => Volatile.Read(ref _aborted);
+
+    /// <summary>Total de bytes entregues.</summary>
+    public long BytesSent => Interlocked.Read(ref _bytesSent);
+
+    /// <param name="log">Recebe uma linha por pedido (sem o endereço).</param>
+    public static SingleFileServer Start(string filePath, Action<string>? log = null)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -58,7 +76,7 @@ public sealed class SingleFileServer : IDisposable
             try
             {
                 listener.Start();
-                return new SingleFileServer(listener, port, filePath);
+                return new SingleFileServer(listener, port, filePath, log);
             }
             catch (HttpListenerException) when (attempt < 5)
             {
@@ -92,32 +110,114 @@ public sealed class SingleFileServer : IDisposable
     private async Task HandleAsync(HttpListenerContext context)
     {
         var response = context.Response;
+        var method = context.Request.HttpMethod;
+        var started = Stopwatch.GetTimestamp();
+        long sent = 0, expected = 0;
+        var status = 0;
+        string? range = null;
+        var completed = false;
+        var counted = false;
         try
         {
-            var method = context.Request.HttpMethod;
             if (context.Request.Url?.AbsolutePath != PathAndName || method is not ("GET" or "HEAD"))
             {
                 response.StatusCode = 404;
                 return;
             }
 
+            counted = true;
+            Interlocked.Increment(ref _requests);
             await using var file = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+            var length = file.Length;
             response.ContentType = _contentType;
-            response.ContentLength64 = file.Length;
+            response.AddHeader("Accept-Ranges", "bytes");
+
+            long from = 0, to = length - 1;
+            range = context.Request.Headers["Range"];
+            if (range is not null)
+            {
+                if (!TryParseRange(range, length, out from, out to))
+                {
+                    status = response.StatusCode = 416;
+                    response.AddHeader("Content-Range", $"bytes */{length}");
+                    return;
+                }
+
+                status = response.StatusCode = 206;
+                response.AddHeader("Content-Range", $"bytes {from}-{to}/{length}");
+            }
+            else
+            {
+                status = response.StatusCode = 200;
+            }
+
+            expected = to - from + 1;
+            response.ContentLength64 = expected;
             if (method == "GET")
             {
-                await file.CopyToAsync(response.OutputStream, _stop.Token);
-                Interlocked.Increment(ref _downloads);
+                file.Position = from;
+                var buffer = new byte[1 << 16];
+                while (sent < expected)
+                {
+                    var read = await file.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, expected - sent)), _stop.Token);
+                    if (read == 0) break;
+                    await response.OutputStream.WriteAsync(buffer.AsMemory(0, read), _stop.Token);
+                    sent += read;
+                }
+
+                completed = sent == expected;
+                if (completed) Interlocked.Increment(ref _downloads);
+            }
+            else
+            {
+                completed = true;
             }
         }
         catch (Exception)
         {
-            // Quem pediu desistiu no meio, ou o servidor foi fechado: nada a fazer.
+            // Quem pediu desistiu no meio, ou o servidor foi fechado: registrado abaixo como interrompido.
         }
         finally
         {
             try { response.Close(); } catch (Exception) { }
+            if (counted)
+            {
+                Interlocked.Add(ref _bytesSent, sent);
+                if (!completed) Interlocked.Increment(ref _aborted);
+                var seconds = Stopwatch.GetElapsedTime(started).TotalSeconds;
+                var agent = context.Request.UserAgent is { Length: > 0 } ua ? (ua.Length > 80 ? ua[..80] : ua) : "sem user-agent";
+                var part = range is null ? "inteiro" : "trecho " + range;
+                var end = completed ? "completo" : "INTERROMPIDO";
+                _log?.Invoke(string.Create(CultureInfo.InvariantCulture,
+                    $"{method} {status} {part} · {sent / 1048576.0:0.0} de {expected / 1048576.0:0.0} MB em {seconds:0.0} s · {end} · {agent}"));
+            }
         }
+    }
+
+    /// <summary>Um único intervalo: "bytes=a-b", "bytes=a-" ou "bytes=-n" (últimos n bytes).</summary>
+    public static bool TryParseRange(string header, long length, out long from, out long to)
+    {
+        from = 0;
+        to = length - 1;
+        if (length <= 0 || !header.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+        var spec = header[6..].Trim();
+        if (spec.Contains(',')) return false; // vários intervalos: não atendido
+        var dash = spec.IndexOf('-');
+        if (dash < 0) return false;
+        var left = spec[..dash].Trim();
+        var right = spec[(dash + 1)..].Trim();
+        if (left.Length == 0)
+        {
+            if (!long.TryParse(right, NumberStyles.None, CultureInfo.InvariantCulture, out var suffix) || suffix <= 0) return false;
+            from = Math.Max(0, length - suffix);
+            return true;
+        }
+
+        if (!long.TryParse(left, NumberStyles.None, CultureInfo.InvariantCulture, out from) || from >= length) return false;
+        if (right.Length == 0) return true;
+        if (!long.TryParse(right, NumberStyles.None, CultureInfo.InvariantCulture, out to) || to < from) return false;
+        to = Math.Min(to, length - 1);
+        return true;
     }
 
     public void Dispose()
@@ -139,6 +239,9 @@ public sealed partial class CloudflaredFileShare(BastOptions options, Workspace 
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ReachTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
+    private static readonly HttpClient Probe = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     private sealed class Share(Process process, SingleFileServer server, string filePath, string url, CancellationTokenSource expiry)
     {
@@ -177,7 +280,8 @@ public sealed partial class CloudflaredFileShare(BastOptions options, Workspace 
 
             if (!File.Exists(filePath)) return PublicFileShareResult.Failed("O arquivo do vídeo não foi encontrado.");
 
-            var server = SingleFileServer.Start(filePath);
+            var name = Path.GetFileName(filePath);
+            var server = SingleFileServer.Start(filePath, line => logger.LogInformation("Link temporário ({File}): {Request}", name, line));
             var (process, publicHost, problem) = await StartTunnelAsync(exe, server.Port, ct);
             if (process is null)
             {
@@ -189,7 +293,9 @@ public sealed partial class CloudflaredFileShare(BastOptions options, Workspace 
             var share = new Share(process, server, filePath, publicHost + server.PathAndName, expiry);
             _shares[key] = share;
             expiry.Token.Register(() => _ = StopAsync(key));
-            logger.LogInformation("Link temporário do vídeo aberto pelo túnel do Cloudflare.");
+            var reachable = await WaitReachableAsync(share.Url, ct);
+            logger.LogInformation("Link temporário do vídeo aberto pelo túnel do Cloudflare ({State}).",
+                reachable is { } after ? $"respondendo pela internet em {after.TotalSeconds:0} s" : "ainda sem resposta pela internet");
             return PublicFileShareResult.Opened(share.Url);
         }
         finally
@@ -216,10 +322,41 @@ public sealed partial class CloudflaredFileShare(BastOptions options, Workspace 
         _shares.Remove(key);
         try { if (!share.Process.HasExited) share.Process.Kill(entireProcessTree: true); } catch (Exception) { }
         share.Process.Dispose();
-        var downloads = share.Server.Downloads;
-        share.Server.Dispose();
+        var server = share.Server;
+        server.Dispose();
         share.Expiry.Dispose();
-        logger.LogInformation("Link temporário do vídeo fechado ({Downloads} download(s)).", downloads);
+        logger.LogInformation("Link temporário do vídeo fechado: {Requests} pedido(s), {Downloads} completo(s), {Aborted} interrompido(s), {Mb:0.0} MB entregues.",
+            server.Requests, server.Downloads, server.Aborted, server.BytesSent / 1048576.0);
+    }
+
+    /// <summary>
+    /// O túnel registrado ainda pode levar alguns segundos para responder em todas as regiões do Cloudflare; o Buffer
+    /// busca o vídeo no mesmo instante em que recebe o link (primeira falha real: "Video could not be read from its URL"
+    /// um segundo depois do registro). Espera o endereço responder por fora e mais uma folga antes de entregá-lo.
+    /// </summary>
+    private static async Task<TimeSpan?> WaitReachableAsync(string url, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(started) < ReachTimeout)
+        {
+            try
+            {
+                using var head = new HttpRequestMessage(HttpMethod.Head, url);
+                using var response = await Probe.SendAsync(head, ct);
+                if (response.IsSuccessStatusCode)
+                {
+                    var after = Stopwatch.GetElapsedTime(started);
+                    await Task.Delay(Settle, ct);
+                    return after;
+                }
+            }
+            catch (HttpRequestException) { }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested) { }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        }
+
+        return null;
     }
 
     private async Task<(Process? Process, string? PublicHost, string? Problem)> StartTunnelAsync(string exe, int port, CancellationToken ct)

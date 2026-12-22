@@ -35,6 +35,7 @@ A cada ciclo o motor: agenda vídeos sem horário, redistribui horários perdido
 - O contexto do banco (`BastDbContext`) fica em `Bast.Application`; as migrações, em `Bast.Infrastructure`.
 - Um conector devolve `Published`, `Processing`, `Transient`, `Permanent`, `Unknown` ou, em consultas, `NotFound`. Só `NotFound` autoriza repetir uma operação incerta.
 - Sem conector para uma plataforma, nada é agendado para ela.
+- Provedores de distribuição: cada rede tem um provedor escolhido (TikTok: Telegram ou Buffer; Instagram: Meta ou Buffer). O provedor é gravado na publicação e mantido; política de tentativas por categoria, reconciliação com limite, disjuntor por provedor e estados `ProviderQueued`, `ManualRequired`, `NeedsReconciliation`. Ver [BUFFER.md](BUFFER.md).
 
 ## Importação (Etapa 1)
 

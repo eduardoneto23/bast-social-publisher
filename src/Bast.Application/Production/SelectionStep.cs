@@ -12,7 +12,7 @@ namespace Bast.Application.Production;
 /// tempos dentro da gravação, trechos coerentes, e nenhuma cena sensível dentro do que será usado sem corte
 /// (blur ainda não é aplicado automaticamente: cena que pediria blur vai para revisão humana).
 /// </summary>
-public sealed class SelectionStep : IExternalStep
+public sealed class SelectionStep(IProductionTools? tools = null) : IExternalStep
 {
     public const string StepName = "selecao";
     public const string PlanFile = "plano_edicao.json";
@@ -33,6 +33,15 @@ public sealed class SelectionStep : IExternalStep
     public async Task<ExternalStepCheck> CheckAsync(StepContext context, CancellationToken ct)
     {
         var path = PlanPath(context.WorkFolder);
+        // Fluxo econômico: decisões curtas do Claude viram o plano completo aqui, antes da conferência de sempre.
+        var analysisDir = Path.GetDirectoryName(path)!;
+        if (tools is not null && EditPackage.NeedsCompletion(analysisDir))
+        {
+            var completion = await EditPackage.CompleteAsync(tools, analysisDir, ct);
+            if (completion.Count > 0) return new(completion, "");
+            context.Log($"Plano completado localmente a partir de {EditPackage.DecisionsFile}.");
+        }
+
         if (!File.Exists(path)) return new([$"{PlanFile} não encontrado em 1 - analise."], "");
 
         JsonNode? plan;
@@ -87,7 +96,24 @@ public sealed class SelectionStep : IExternalStep
                     continue;
                 }
 
-                if (end - start is < 8 or > 90) problems.Add($"verticais[{i}]: duração de {end - start:0} s (entre 8 e 90 s).");
+                // Modelo "gancho → volta no tempo → payoff": trechos na ordem de montagem (o mesmo instante pode repetir).
+                var final = end.Value - start.Value;
+                if (node?["segmentos"] is JsonNode segNode)
+                {
+                    var segs = VerticalEditStep.Segments(segNode);
+                    var speeds = VerticalEditStep.Speeds(node?["velocidade"], segs.Count);
+                    if (segs.Count == 0) problems.Add($"verticais[{i}]: segmentos deve ser [[início, fim], ...].");
+                    foreach (var (a, b) in segs)
+                    {
+                        if (a < start - 0.01 || b > end + 0.01 || b <= a)
+                            problems.Add($"verticais[{i}]: segmento [{a:0.##}, {b:0.##}] fora de início/fim do corte.");
+                    }
+
+                    if (speeds.Any(v => v is < 0.25 or > 2)) problems.Add($"verticais[{i}]: velocidade entre 0,25 e 2.");
+                    final = segs.Zip(speeds, (s, v) => (s.End - s.Start) / v).Sum();
+                }
+
+                if (final is < 8 or > 90) problems.Add($"verticais[{i}]: duração de {final:0} s (entre 8 e 90 s).");
                 if (string.IsNullOrWhiteSpace(node?["gancho"]?.ToString())) problems.Add($"verticais[{i}]: sem gancho.");
                 if (node?["foco"] is JsonArray focus && focus.Any(k => k is not JsonArray { Count: 2 } pair
                         || Number(pair[1]) is not (>= 0 and <= 1)))

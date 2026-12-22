@@ -23,6 +23,12 @@ public enum PublicationState
     Cancelled,
     /// <summary>Não foi possível confirmar se a operação foi concluída. Exige reconciliação antes de repetir.</summary>
     Unknown,
+    /// <summary>Aceita por um provedor de distribuição (ex.: Buffer), que ainda vai publicar. Nunca é reenviada; só consultada.</summary>
+    ProviderQueued,
+    /// <summary>O provedor exige uma ação manual (lembrete no celular, aprovação). Nada é reenviado automaticamente.</summary>
+    ManualRequired,
+    /// <summary>A reconciliação não chegou a um resultado seguro: reenvio bloqueado até o usuário decidir no painel.</summary>
+    NeedsReconciliation,
 }
 
 /// <summary>Situação agregada do vídeo. O banco é a fonte oficial; a pasta apenas reflete este estado.</summary>
