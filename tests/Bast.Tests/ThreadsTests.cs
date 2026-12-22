@@ -460,6 +460,59 @@ public class TemporaryLinkTests
     }
 
     [Fact]
+    public async Task Local_server_answers_byte_ranges_and_logs_each_request()
+    {
+        using var env = new TestEnvironment();
+        var path = Path.Combine(env.Root, "video.mp4");
+        byte[] bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        File.WriteAllBytes(path, bytes);
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var server = SingleFileServer.Start(path, lines.Enqueue);
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        var partial = new HttpRequestMessage(HttpMethod.Get, server.PathAndName);
+        partial.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(2, 5);
+        using (var get = await http.SendAsync(partial))
+        {
+            Assert.Equal(HttpStatusCode.PartialContent, get.StatusCode);
+            Assert.Equal(new byte[] { 2, 3, 4, 5 }, await get.Content.ReadAsByteArrayAsync());
+            Assert.Equal("bytes 2-5/10", get.Content.Headers.ContentRange!.ToString());
+        }
+
+        var outside = new HttpRequestMessage(HttpMethod.Get, server.PathAndName);
+        outside.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(50, null);
+        using (var bad = await http.SendAsync(outside)) Assert.Equal(HttpStatusCode.RequestedRangeNotSatisfiable, bad.StatusCode);
+
+        for (var i = 0; i < 100 && lines.Count < 2; i++) await Task.Delay(20);
+        Assert.Equal(2, server.Requests);
+        Assert.Equal(1, server.Downloads);
+        Assert.Equal(4, server.BytesSent);
+        Assert.Contains(lines, l => l.Contains("206") && l.Contains("completo"));
+        Assert.DoesNotContain(lines, l => l.Contains(server.PathAndName));
+    }
+
+    [Theory]
+    [InlineData("bytes=0-", 0, 9)]
+    [InlineData("bytes=3-", 3, 9)]
+    [InlineData("bytes=2-4", 2, 4)]
+    [InlineData("bytes=5-99", 5, 9)]
+    [InlineData("bytes=-3", 7, 9)]
+    public void Range_header_is_parsed(string header, long from, long to)
+    {
+        Assert.True(SingleFileServer.TryParseRange(header, 10, out var f, out var t));
+        Assert.Equal((from, to), (f, t));
+    }
+
+    [Theory]
+    [InlineData("bytes=10-")]
+    [InlineData("bytes=5-2")]
+    [InlineData("bytes=0-1,4-5")]
+    [InlineData("items=0-1")]
+    [InlineData("bytes=-0")]
+    public void Invalid_range_is_refused(string header) =>
+        Assert.False(SingleFileServer.TryParseRange(header, 10, out _, out _));
+
+    [Fact]
     public async Task Missing_cloudflared_is_reported_without_starting_anything()
     {
         using var env = new TestEnvironment();

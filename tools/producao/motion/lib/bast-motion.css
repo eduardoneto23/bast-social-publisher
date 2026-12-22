@@ -1,0 +1,93 @@
+/* Biblioteca BAST de motion graphics: identidade visual (roxo do canal, amarelo de destaque, Impact). */
+@font-face {
+  font-family: "BastImpact";
+  src: url("../assets/fonts/impact.ttf") format("truetype");
+  font-display: block;
+}
+
+:root {
+  --roxo: #9d2bff;
+  --roxo-claro: #c38bff;
+  --roxo-escuro: #3a0e6e;
+  --noite: #12061f;
+  --amarelo: #ffde59;
+  --branco: #ffffff;
+  --laranja: #ff9628;
+  --verde: #46e178;
+  --vermelho: #ff4b5c;
+  --fonte: "BastImpact", "Impact", "Archivo Black", sans-serif;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+#root { position: relative; width: 1920px; height: 1080px; background: transparent; font-family: var(--fonte); }
+#camada { position: absolute; inset: 0; }
+
+.bm { position: absolute; left: 0; top: 0; opacity: 0; will-change: transform, opacity; }
+.bm svg { overflow: visible; display: block; }
+.bm-full { position: absolute; inset: 0; opacity: 0; }
+
+/* texto Impact com contorno grosso e sombra */
+.bm-impact {
+  font-family: var(--fonte);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: var(--branco);
+  -webkit-text-stroke: 0;
+  paint-order: stroke fill;
+  white-space: nowrap;
+}
+.bm-contorno { -webkit-text-stroke: 12px #000; }
+.bm-sombra { text-shadow: 0 9px 0 rgba(0, 0, 0, 0.38), 0 18px 28px rgba(0, 0, 0, 0.45); }
+
+/* palavra cinética */
+.bm-palavra { text-align: center; transform-origin: 50% 50%; }
+.bm-linha { position: relative; display: block; }
+.bm-linha .bm-letra { display: inline-block; transform-origin: 50% 80%; }
+.bm-marca { position: absolute; left: -3%; right: -3%; top: 18%; bottom: 8%; background: var(--roxo); transform: skewX(-12deg) scaleX(0); transform-origin: 0 50%; border-radius: 6px; z-index: -1; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+
+/* selo da dica */
+.bm-dica { display: flex; align-items: stretch; height: 118px; filter: drop-shadow(0 10px 22px rgba(0,0,0,.45)); }
+.bm-dica-num { position: relative; width: 168px; background: var(--roxo); clip-path: polygon(14% 0, 100% 0, 86% 100%, 0 100%); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.bm-dica-num::after { content: ""; position: absolute; left: 14%; right: 0; top: 0; height: 6px; background: var(--roxo-claro); }
+.bm-dica-rot { font-family: var(--fonte); color: var(--amarelo); font-size: 26px; letter-spacing: 0.32em; margin-left: 0.3em; }
+.bm-dica-n { font-family: var(--fonte); color: var(--branco); font-size: 74px; line-height: 0.92; -webkit-text-stroke: 4px var(--roxo-escuro); paint-order: stroke fill; }
+.bm-dica-tit { position: relative; margin-left: -18px; padding: 0 56px 0 44px; background: rgba(18, 6, 31, 0.93); clip-path: polygon(10px 0, 100% 0, calc(100% - 26px) 100%, 0 100%); display: flex; align-items: center; }
+.bm-dica-tit span { font-family: var(--fonte); color: var(--amarelo); font-size: 60px; text-transform: uppercase; white-space: nowrap; }
+.bm-dica-linha { position: absolute; left: 40px; right: 70px; bottom: 16px; height: 5px; background: var(--roxo); transform: scaleX(0); transform-origin: 0 50%; }
+
+/* cartela de bloco */
+.bm-bloco-fundo { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 50%, rgba(18,6,31,.55), rgba(5,0,12,.86)); }
+.bm-faixa { position: absolute; left: -10%; width: 120%; transform-origin: 50% 50%; }
+.bm-faixa-a { top: 330px; height: 420px; background: linear-gradient(100deg, #6c16c7, var(--roxo) 45%, #b45cff); transform: skewY(-4deg); box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+.bm-faixa-b { top: 300px; height: 480px; background: var(--roxo-escuro); transform: skewY(-4deg); opacity: .9; }
+.bm-faixa-c { top: 742px; height: 10px; background: var(--amarelo); transform: skewY(-4deg); }
+.bm-bloco-txt { position: absolute; left: 0; right: 0; top: 405px; text-align: center; }
+.bm-bloco-n { font-family: var(--fonte); color: var(--amarelo); font-size: 58px; letter-spacing: 0.42em; margin-left: .42em; }
+.bm-bloco-t { display: block; margin-top: 8px; }
+
+/* etiqueta (callout) */
+.bm-etq { display: flex; align-items: stretch; filter: drop-shadow(0 10px 20px rgba(0,0,0,.5)); }
+.bm-etq-barra { width: 9px; background: var(--amarelo); }
+.bm-etq-corpo { background: rgba(18, 6, 31, 0.94); padding: 12px 26px 14px 20px; border-top: 3px solid var(--roxo); }
+.bm-etq-t { font-family: var(--fonte); color: var(--branco); font-size: 46px; text-transform: uppercase; white-space: nowrap; line-height: 1; }
+.bm-etq-s { font-family: var(--fonte); color: var(--roxo-claro); font-size: 26px; text-transform: uppercase; white-space: nowrap; letter-spacing: .06em; margin-top: 6px; }
+
+/* botão de comando */
+.bm-botao { display: flex; align-items: center; gap: 14px; height: 96px; padding: 0 36px 0 22px; border-radius: 48px; background: rgba(12, 5, 22, 0.92); border: 4px solid var(--roxo); box-shadow: 0 0 0 3px rgba(157,43,255,.25), 0 14px 32px rgba(0,0,0,.5); }
+.bm-botao-txt { font-family: var(--fonte); color: var(--branco); font-size: 50px; text-transform: uppercase; white-space: nowrap; }
+.bm-glifo { width: 66px; height: 66px; flex: 0 0 66px; }
+.bm-tecla { height: 62px; min-width: 62px; padding: 0 14px; border-radius: 14px; background: #1d1030; border: 3px solid #fff; display: flex; align-items: center; justify-content: center; font-family: var(--fonte); color: #fff; font-size: 34px; }
+
+/* selo pequeno */
+.bm-selo { padding: 10px 34px 12px 30px; clip-path: polygon(12px 0, 100% 0, calc(100% - 12px) 100%, 0 100%); font-family: var(--fonte); font-size: 40px; text-transform: uppercase; white-space: nowrap; filter: drop-shadow(0 8px 16px rgba(0,0,0,.4)); }
+
+/* alerta */
+.bm-alerta { display: flex; align-items: center; gap: 18px; padding: 12px 34px 12px 18px; background: rgba(18,6,31,.94); border: 4px solid var(--laranja); border-radius: 18px; box-shadow: 0 14px 30px rgba(0,0,0,.5); }
+.bm-alerta-t { font-family: var(--fonte); color: var(--branco); font-size: 48px; text-transform: uppercase; white-space: nowrap; }
+
+/* contador */
+.bm-cont { text-align: center; }
+.bm-cont-n { font-family: var(--fonte); color: var(--amarelo); font-size: 150px; -webkit-text-stroke: 12px #000; paint-order: stroke fill; text-shadow: 0 10px 0 rgba(0,0,0,.35); line-height: 1; }
+.bm-cont-r { font-family: var(--fonte); color: #fff; font-size: 44px; text-transform: uppercase; -webkit-text-stroke: 8px #000; paint-order: stroke fill; margin-top: 4px; }

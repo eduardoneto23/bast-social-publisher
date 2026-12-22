@@ -60,7 +60,24 @@ Levantamento feito na documentação oficial em 2026-11-14. Reverificar cada ite
 - A interface exigida pede escolha manual da privacidade, sem valor padrão, e consentimento antes de cada envio.
 - Conclusão: publicação pública automática pela API oficial não é viável para este projeto.
 
+## Buffer
+
+- Provedor de distribuição para TikTok (teste) e Instagram (experimental). Detalhes, limites e fontes oficiais em [BUFFER.md](BUFFER.md).
+- Sem upload (vídeo por URL pública) e sem chave de idempotência em `createPost`: o anti-reenvio é feito pelo Bast.
+
+## Runway (vídeo por IA)
+
+- Não publica: gera clipes para os vídeos. Pedidos pela pasta `00 - RUNWAY` (um `pedido.txt` por subpasta; guia no `LEIA-ME.txt` da pasta).
+- API `https://api.dev.runwayml.com`, cabeçalhos `Authorization: Bearer <chave>` e `X-Runway-Version: 2024-11-06`. Chave guardada com DPAPI (`scripts\connect-runway.ps1`).
+- Arquivos locais vão por envio temporário (`POST /v1/uploads`, até 200 MB, endereço `runway://` vale 24 h; o arquivo vai ao endereço assinado sem a chave).
+- Modos: gancho e broll com imagem = `image_to_video` (`gen4_turbo` 5 créditos/s ou `gen4.5` 12/s); broll só com texto = `text_to_video` (`gen4.5`); editar = `video_to_video` (`aleph2`, 28/s, mínimo 56, vídeo de 2 a 30 s, até 30 qps e 1080p).
+- Tarefas assíncronas: `GET /v1/tasks/{id}` (`PENDING`, `THROTTLED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`), sem atualização mais rápida que 5 s; o resultado expira em 24–48 h e é baixado na hora.
+- 1 crédito = US$ 0,01. Tetos do Bast: `Runway:MaxCreditsPerRequest` (300) e `Runway:DailyCredits` (600, zero desliga). Gastos em `SYSTEM\runway\gastos.json`.
+- Sem chave de idempotência na criação: a intenção é gravada antes; sem resposta, o pedido vira erro "incerto" e não é repetido sozinho.
+
 ## Não verificado
+
+- Runway: se o `aleph2` exige `ratio` (a referência lista o campo sem valores); se o `gen4.5` aceita `promptImage` como texto simples (a referência mostra objeto com `position`); os limites de pedidos por minuto da conta; se `GET /v1/organization` devolve `creditBalance` (usado para conferir a chave).
 
 - Validade e renovação dos tokens do TikTok.
 - Formato do erro do Threads para token inválido (a documentação não traz) e se `http://localhost` é aceito como endereço de retorno.
@@ -81,3 +98,7 @@ Levantamento feito na documentação oficial em 2026-11-14. Reverificar cada ite
 - https://developers.tiktok.com/docs/en/content-sharing-guidelines
 - https://developers.tiktok.com/docs/en/content-posting-api-get-started
 - https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post
+- https://docs.dev.runwayml.com/api/
+- https://docs.dev.runwayml.com/assets/uploads
+- https://docs.dev.runwayml.com/guides/pricing
+- https://docs.dev.runwayml.com/errors/task-failures/

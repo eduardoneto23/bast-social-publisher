@@ -16,6 +16,7 @@ public sealed record ToolResult(int ExitCode, string StdOut, string StdErr)
 public interface IProductionTools
 {
     string? Ffmpeg { get; }
+    string? Ffprobe { get; }
 
     /// <summary>Python do ambiente da produção (SYSTEM\tools\python-producao), ou nulo se não instalado.</summary>
     string? Python { get; }

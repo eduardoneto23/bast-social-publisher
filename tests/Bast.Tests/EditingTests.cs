@@ -177,6 +177,59 @@ public class EditingTests
         Assert.Empty(tools.RenderPlans);
     }
 
+    [Fact]
+    public void Hook_context_payoff_vertical_is_checked_by_its_final_duration()
+    {
+        var plan = Plan();
+        // Gancho repetido no payoff + câmera lenta: a duração final é a soma dos trechos (com a lentidão), não fim - início.
+        plan["verticais"] = JsonNode.Parse("""
+            [ { "inicio": 400, "fim": 471, "gancho": "NUNCA USE ESSE BINÓCULO",
+                "segmentos": [[464.6, 465.4], [465.4, 466.3], [400, 404], [455, 471]], "velocidade": [1, 0.4, 1, 1], "flashback": [2] } ]
+            """);
+        Assert.Empty(SelectionStep.Check(plan, 698).Problems);
+
+        plan["verticais"]![0]!["segmentos"] = JsonNode.Parse("[[464, 466], [300, 303]]"); // fora de início/fim e curto (5 s)
+        plan["verticais"]![0]!["velocidade"] = JsonNode.Parse("[1, 1]");
+        var problems = SelectionStep.Check(plan, 698).Problems;
+        Assert.Contains(problems, p => p.Contains("fora de início/fim"));
+        Assert.Contains(problems, p => p.Contains("verticais[1]: duração"));
+    }
+
+    [Fact]
+    public async Task Hook_context_payoff_vertical_renders_segments_speed_texts_and_flashback()
+    {
+        using var env = new TestEnvironment();
+        var work = Path.Combine(env.Root, "trabalho", "job");
+        foreach (var sub in ProductionFolders.All) Directory.CreateDirectory(Path.Combine(work, sub));
+        var plan = Plan();
+        plan["webcam_area"] = JsonNode.Parse("[0, 736, 426, 344]");
+        plan["verticais"] = JsonNode.Parse("""
+            [ { "inicio": 400, "fim": 471, "gancho": "NUNCA USE ESSE *BINÓCULO*",
+                "segmentos": [[464.6, 465.4], [465.4, 466.3], [400, 404], [455, 471]], "velocidade": [1, 0.4],
+                "flashback": [2], "textos_trecho": [ { "trecho": 2, "texto": "UM POUCO ANTES...", "segundos": 1.6, "atraso": 0.3 } ],
+                "falas": [ { "start": 401, "end": 402, "text": "VAMO LÁ" }, { "start": 430, "end": 431, "text": "FORA DOS TRECHOS" } ] } ]
+            """);
+        File.WriteAllText(SelectionStep.PlanPath(work), plan.ToJsonString());
+        var job = new ProductionJob
+        {
+            Id = Guid.NewGuid(), SourceFileName = "gravacao.mp4", SourcePath = Path.Combine(env.Root, "gravacao.mp4"),
+            DurationSeconds = 698, AudioTracks = 4, Fps = 60, Width = 1920, Height = 1080,
+        };
+        var tools = new FakeProductionTools();
+
+        await new VerticalEditStep(tools, new BastOptions()).RunAsync(new StepContext(job, work, (_, _, _, _) => { }), default);
+
+        var render = tools.RenderPlans.Single();
+        Assert.Equal(4, render["segments"]!.AsArray().Count);
+        Assert.Equal([1.0, 0.4, 1.0, 1.0], render["segment_speed"]!.AsArray().Select(v => v!.GetValue<double>()));
+        Assert.True(render["segment_fx"]![2]!["rewind"]!.GetValue<bool>());
+        Assert.Null(render["segment_fx"]![0]);
+        Assert.Equal("UM POUCO ANTES...", render["segment_texts"]![0]!["text"]!.ToString());
+        Assert.Equal("Impact", render["profile_overrides"]!["hook"]!["font"]!.ToString());
+        Assert.Equal(736, render["cam"]!["y"]!.GetValue<int>());
+        Assert.Equal(["VAMO LÁ"], render["captions"]!.AsArray().Select(c => c!["text"]!.ToString()));
+    }
+
     /// <summary>PNG mínimo (assinatura + IHDR) com a largura e a altura pedidas.</summary>
     private static byte[] Png(int width, int height)
     {

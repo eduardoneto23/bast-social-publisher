@@ -97,6 +97,32 @@ public sealed class Publication
     /// <summary>Verdadeiro quando executada pelo modo de simulação: nada foi enviado a nenhuma rede.</summary>
     public bool Simulated { get; set; }
 
+    /// <summary>
+    /// Quem entrega esta publicação (Meta, Buffer, Telegram, YouTube). Gravado na primeira tentativa e mantido:
+    /// o mesmo vídeo nunca sai por dois provedores. Nulo = ainda não começou (ou registro anterior ao roteamento).
+    /// </summary>
+    public string? Provider { get; set; }
+
+    /// <summary>Provedor escolhido pelo usuário só para esta publicação (publicação de teste): não segue o roteamento.</summary>
+    public bool ProviderPinned { get; set; }
+
+    /// <summary>Último estado informado pelo provedor (ex.: "scheduled", "sent"), só para diagnóstico.</summary>
+    public string? ProviderStatus { get; set; }
+
+    /// <summary>Quando o provedor aceitou o envio (o conteúdo pode sair a qualquer momento a partir daqui).</summary>
+    public DateTime? SubmittedAtUtc { get; set; }
+
+    /// <summary>Categoria do último erro (ver ErrorCategory), para a política de tentativas e as métricas.</summary>
+    public string? ErrorCategory { get; set; }
+
+    /// <summary>Consultas de reconciliação feitas desde que o resultado ficou incerto.</summary>
+    public int ReconcileChecks { get; set; }
+
+    /// <summary>Desde quando o resultado está incerto ou aguardando o provedor (limite da reconciliação).</summary>
+    public DateTime? UncertainSinceUtc { get; set; }
+
+    public DateTime? LastCheckedAtUtc { get; set; }
+
     public string? LeaseOwner { get; set; }
     public DateTime? LeaseExpiresAtUtc { get; set; }
 
@@ -129,8 +155,12 @@ public sealed class PublicationAttempt
     public DateTime StartedAtUtc { get; set; }
     public DateTime? FinishedAtUtc { get; set; }
     public PublicationState? ResultState { get; set; }
+    /// <summary>Categoria do erro da tentativa (ErrorCategory).</summary>
     public string? ErrorCode { get; set; }
     public string? ErrorMessage { get; set; }
+
+    /// <summary>Provedor usado nesta tentativa.</summary>
+    public string? Provider { get; set; }
 }
 
 /// <summary>Problema encontrado em uma pasta de 01 - ENVIAR VERTICAL que impediu a importação.</summary>

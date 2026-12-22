@@ -21,6 +21,9 @@ const PUB_STATE = {
   Failed: ['Falhou', 'bad'],
   Cancelled: ['Cancelado', ''],
   Unknown: ['Sem confirmação', 'warn'],
+  ProviderQueued: ['Na fila do provedor', 'info'],
+  ManualRequired: ['Ação manual', 'warn'],
+  NeedsReconciliation: ['Bloqueada: conferir', 'bad'],
 };
 
 const VIDEO_STATE = {
@@ -68,7 +71,20 @@ const NOTIFICATION_KIND = {
   ImportIssue: 'Pasta com problema',
   TimeNeeded: 'Aguardando horário',
   Test: 'Teste',
+  RunwayAlert: 'Runway',
 };
+
+// Estado de um pedido ao Runway (runway.json da pasta) e a ordem em que aparecem: o que precisa de você primeiro.
+const RUNWAY_STATE = {
+  'pedido-invalido': ['Corrigir pedido', 'warn', 0],
+  erro: ['Erro', 'bad', 1],
+  processando: ['Gerando', 'info', 2],
+  enviando: ['Enviando', 'info', 3],
+  aguardando: ['Aguardando', 'warn', 4],
+  novo: ['Na fila', 'info', 5],
+  pronto: ['Pronto', 'ok', 6],
+};
+const RUNWAY_BALANCE_MS = 5 * 60 * 1000;
 
 const state = {
   tab: 'overview',
@@ -204,7 +220,7 @@ function derive(data) {
   const failed = [];
   for (const video of videos) {
     for (const publication of video.publications) {
-      if (publication.state === 'Unknown') unknown.push({ video, publication });
+      if (publication.state === 'Unknown' || publication.state === 'NeedsReconciliation') unknown.push({ video, publication });
       if (publication.state === 'Failed') failed.push({ video, publication });
     }
   }
@@ -221,12 +237,23 @@ function derive(data) {
 
 async function refresh() {
   try {
-    const [health, queue, issues, accounts, schedule, telegram, notifications, production, radar] = await Promise.all([
+    const [health, queue, issues, accounts, schedule, telegram, notifications, production, radar, runway] = await Promise.all([
       api('/api/health'), api('/api/queue'), api('/api/import-issues'), api('/api/accounts'),
       api('/api/settings/schedule'), api('/api/connect/telegram/status'), api('/api/notifications'),
       api('/api/production'), api('/api/radar'),
+      // Runway: só a pasta local (sem chamar o Runway). Serviço antigo sem a rota: o cartão some.
+      api('/api/runway').catch(() => null),
     ]);
-    state.data = { health, queue, issues, accounts, schedule, telegram, notifications, production, radar };
+    state.data = { health, queue, issues, accounts, schedule, telegram, notifications, production, radar, runway };
+    // Saldo do Runway: consulta o Runway, então só com a aba Contas aberta e no máximo a cada 5 minutos.
+    if (state.tab === 'accounts' && runway && runway.connected
+      && (!state.runwayBalance || Date.now() - state.runwayBalance.at > RUNWAY_BALANCE_MS)) {
+      await loadRunwayBalance();
+    }
+    // Desempenho: só quando a aba está aberta (a análise roda a cada consulta).
+    if (state.tab === 'performance') {
+      try { state.performance = await api('/api/performance'); } catch (error) { state.performance = { error: error.message }; }
+    }
     if (state.openLogs) {
       await Promise.all(Object.keys(state.openLogs).map(async id => {
         try { state.openLogs[id] = await api(`/api/production/jobs/${id}/logs`); } catch { /* job sumiu */ }
@@ -250,6 +277,7 @@ function publicationRow(publication) {
   const [label, kind] = waitingYou ? ['Aguardando você', 'warn'] : PUB_STATE[publication.state] || [publication.state, ''];
   const detail = [];
   if (publication.simulated) detail.push('simulação');
+  if (publication.provider === 'Buffer') detail.push('via Buffer');
   if (publication.attemptCount > 1) detail.push(`${publication.attemptCount} tentativas`);
   if (publication.state === 'RetryWait' && publication.nextRetryAtUtc) detail.push(`próxima tentativa ${relative(publication.nextRetryAtUtc)}`);
   if (publication.state === 'Published' && publication.completedAtUtc) detail.push(fmtDateTime(publication.completedAtUtc));
@@ -276,7 +304,8 @@ function publicationRow(publication) {
           }),
           confirmButton('skip:' + publication.id, 'Não vou publicar', 'Não publicar no TikTok?',
             () => act(() => api(`/api/publications/${publication.id}/manual`, 'POST', { published: false }), r => r.message)))
-        : null));
+        : null,
+      typeof providerActions === 'function' ? providerActions(publication) : null));
 }
 
 function videoItem(video, options = {}) {
@@ -763,8 +792,74 @@ function renderAccounts() {
       }))
       : h('div', { class: 'small muted' }, 'Para conectar, rode no PowerShell: ', h('code', { text: 'scripts\\connect-telegram.ps1' })));
 
-  return [networks, telegram,
+  return [networks, telegram, renderRunway(),
     h('p', { class: 'muted small', text: 'Senhas, tokens e chaves nunca aparecem aqui. A conexão é feita pelos scripts, que entregam as credenciais direto ao serviço.' })];
+}
+
+async function loadRunwayBalance() {
+  try {
+    const status = await api('/api/connect/runway/status?balance=true');
+    state.runwayBalance = { at: Date.now(), value: status.creditBalance, message: status.message };
+  } catch (error) {
+    state.runwayBalance = { at: Date.now(), value: null, message: error.message };
+  }
+}
+
+/** Runway (vídeo por IA): conexão, saldo, gasto do dia e os pedidos da pasta 00 - RUNWAY. */
+function renderRunway() {
+  const runway = state.data.runway;
+  if (!runway) return null;
+  const credits = n => `${Math.round(n)} crédito${Math.round(n) === 1 ? '' : 's'} (US$ ${(n / 100).toFixed(2).replace('.', ',')})`;
+
+  if (!runway.connected) {
+    return card('Runway (vídeo por IA)',
+      h('div', { class: 'row' }, h('div', { class: 'title', text: 'Não conectado' }), pill('Desconectado', '')),
+      h('div', { class: 'small muted' }, 'Para conectar, rode no PowerShell: ', h('code', { text: 'scripts\\connect-runway.ps1' })),
+      h('div', { class: 'small muted' }, 'Depois, cada pedido é uma pasta em ', h('code', { text: runway.folder }), ' com um pedido.txt (veja o LEIA-ME.txt de lá).'));
+  }
+
+  const balance = state.runwayBalance;
+  const daily = runway.dailyCredits;
+  const percent = daily > 0 ? Math.min(100, Math.round(runway.spentToday * 100 / daily)) : 100;
+  const summary = h('div', { class: 'item' },
+    h('div', { class: 'row' },
+      h('div', {},
+        h('div', { class: 'title', text: balance && balance.value != null ? `Saldo: ${credits(balance.value)}` : 'Conectado' }),
+        balance && balance.value == null && balance.message ? h('div', { class: 'small muted', text: balance.message }) : null),
+      pill('Conectado', 'ok')),
+    h('div', { class: 'small', text: daily > 0
+      ? `Gasto hoje: ${credits(runway.spentToday)} de ${credits(daily)}. Teto por pedido: ${credits(runway.maxCreditsPerRequest)}.`
+      : 'Desligado na configuração (Runway:DailyCredits = 0).' }),
+    progressBar(percent),
+    h('div', { class: 'form-actions' }, h('button', {
+      class: 'button', type: 'button', text: 'Atualizar saldo',
+      onclick: () => act(async () => { await loadRunwayBalance(); }, () => state.runwayBalance.message),
+    })));
+
+  const requests = [...runway.requests]
+    .sort((a, b) => ((RUNWAY_STATE[a.state] || [, , 9])[2] - (RUNWAY_STATE[b.state] || [, , 9])[2]) || a.folder.localeCompare(b.folder, 'pt-BR'));
+  const shown = requests.slice(0, 15);
+  const list = shown.length
+    ? shown.map(r => {
+      const [label, kind] = RUNWAY_STATE[r.state] || [r.state, ''];
+      const cost = r.charged != null ? `${credits(r.charged)} cobrados` : r.credits ? `~${credits(r.credits)} previstos` : null;
+      return h('div', { class: 'item' },
+        h('div', { class: 'row' },
+          h('div', {},
+            h('div', { class: 'title', text: r.folder }),
+            h('div', { class: 'small muted', text: [r.model, cost].filter(Boolean).join(' · ') })),
+          pill(label, kind)),
+        r.message ? h('div', { class: r.state === 'erro' || r.state === 'pedido-invalido' ? 'error-text' : 'small', text: r.message }) : null,
+        r.state === 'processando' && r.progress != null
+          ? progressBar(Math.round(r.progress * 100))
+          : null);
+    })
+    : [emptyText('Nenhum pedido. Crie uma pasta com um pedido.txt para pedir um gancho, um b-roll ou uma edição.')];
+
+  return card('Runway (vídeo por IA)', summary, list,
+    requests.length > shown.length ? h('div', { class: 'small muted', text: `E mais ${requests.length - shown.length} pedido(s) na pasta.` }) : null,
+    h('div', { class: 'item small muted' }, 'Pedidos e resultados em ', h('code', { text: runway.folder }),
+      '. Nada daqui é publicado sozinho: confira o resultado e leve para 00 - THUMB VERTICAL ou 00 - THUMB.'));
 }
 
 function renderSchedule() {
@@ -905,6 +1000,7 @@ const PRODUCTION_STATUS = {
   Failed: ['Falhou', 'bad'],
   Cancelled: ['Cancelado', ''],
   NeedsHumanReview: ['Precisa de revisão humana', 'warn'],
+  Rejected: ['Reprovado', 'bad'],
 };
 
 const STEP_STATE = {
@@ -939,7 +1035,9 @@ function progressBar(percent) {
 
 function productionJob(job, runningId) {
   const [label, kind] = PRODUCTION_STATUS[job.status] || [job.status, ''];
-  const finished = ['Published', 'Cancelled', 'Failed'].includes(job.status);
+  const finished = ['Published', 'Cancelled', 'Failed', 'Rejected'].includes(job.status);
+  // Pronto, aprovado ou liberado: as decisões ficam na área de revisão (sem pausar, cancelar nem barra de progresso).
+  const settled = finished || ['WaitingApproval', 'Approved', 'ReadyToPublish', 'Publishing'].includes(job.status);
   const logs = state.openLogs && state.openLogs[job.id];
   const toggleLogs = () => {
     state.openLogs = state.openLogs || {};
@@ -968,15 +1066,15 @@ function productionJob(job, runningId) {
         !job.authorized && !finished
           ? confirmButton('authorize:' + job.id, 'Autorizar', 'Autorizar as etapas de produção deste job (só deste arquivo, sem publicar nada)?',
             () => call('authorize'), 'primary') : null,
-        job.authorized && !finished && !job.paused ? h('button', { class: 'button small', type: 'button', text: 'Pausar', onclick: () => call('pause') }) : null,
+        job.authorized && !settled && !job.paused ? h('button', { class: 'button small', type: 'button', text: 'Pausar', onclick: () => call('pause') }) : null,
         job.paused && !finished ? h('button', { class: 'button small primary', type: 'button', text: 'Retomar', onclick: () => call('resume') }) : null,
         job.status === 'NeedsHumanReview'
           ? confirmButton('continue:' + job.id, 'Revisei, continuar', 'Você conferiu o motivo da revisão e quer que o job continue?', () => call('continue'), 'primary') : null,
-        !finished ? confirmButton('cancel-job:' + job.id, 'Cancelar', 'Cancelar este job? O original e os arquivos já gerados ficam preservados.', () => call('cancel')) : null,
+        !settled ? confirmButton('cancel-job:' + job.id, 'Cancelar', 'Cancelar este job? O original e os arquivos já gerados ficam preservados.', () => call('cancel')) : null,
         job.workFolder ? h('button', { class: 'button small', type: 'button', text: files ? 'Fechar entregas' : 'Ver entregas', onclick: toggleFiles }) : null,
         h('button', { class: 'button small', type: 'button', text: logs ? 'Fechar registro' : 'Ver registro', onclick: toggleLogs }))),
     h('div', { class: 'small', text: job.currentStep }),
-    job.authorized && !finished && job.progress > 0 ? progressBar(job.progress) : null,
+    job.authorized && !settled && job.progress > 0 ? progressBar(job.progress) : null,
     job.blockedReason ? h('div', { class: 'small warn-text', text: job.blockedReason }) : null,
     job.lastError ? h('div', { class: 'small error-text', text: job.lastError }) : null,
     h('div', { class: 'steps' }, job.steps.map(step => {
@@ -988,11 +1086,98 @@ function productionJob(job, runningId) {
         step.error ? h('span', { class: 'small error-text', text: step.error }) : null);
     })),
     job.workFolder ? h('div', { class: 'small muted', text: `Pasta de trabalho: ${job.workFolder}` }) : null,
+    reviewArea(job),
     files ? deliverables(job, files) : null,
     logs ? h('div', { class: 'log' }, logs.length ? logs.map(l => h('div', { class: 'log-line ' + (l.level || '').toLowerCase() },
       h('span', { class: 'muted', text: fmtDateTime(l.atUtc) }),
       h('span', { text: ` [${l.step}] ${l.message}` }),
       l.program ? h('span', { class: 'muted', text: ` · ${l.program}` }) : null)) : emptyText('Nada registrado.')) : null);
+}
+
+const REVIEW_STATUSES = ['WaitingApproval', 'Approved', 'NeedsHumanReview', 'ReadyToPublish', 'Publishing', 'Published', 'Rejected'];
+const FILE_STATUS = { APROVADO: 'ok', REVISAO: 'warn', REPROVADO: 'bad' };
+const REPROCESS_STEPS = [
+  ['edicao-vertical', 'Edição vertical'],
+  ['edicao-horizontal', 'Edição horizontal'],
+  ['thumbnails', 'Thumbnail'],
+  ['selecao', 'Seleção dos momentos (refaz tudo depois dela)'],
+];
+
+/** Relatório final do job (fase 8), buscado uma vez por status. */
+function jobReport(job) {
+  state.reports = state.reports || {};
+  const cached = state.reports[job.id];
+  if (cached && cached.status === job.status) return cached.report;
+  if (!cached || !cached.loading) {
+    state.reports[job.id] = { status: job.status, loading: true, report: cached && cached.report };
+    api(`/api/production/jobs/${job.id}/report`)
+      .then(report => { state.reports[job.id] = { status: job.status, report }; render(true); })
+      .catch(() => { state.reports[job.id] = { status: job.status, report: null }; });
+  }
+  return cached && cached.report;
+}
+
+/**
+ * Área de revisão: o que foi produzido, o status de cada arquivo, pendências e as decisões (aprovar, reprovar,
+ * reprocessar, revisar manualmente, liberar). Aprovar não publica; só "Liberar para publicação" envia para a fila.
+ */
+function reviewArea(job) {
+  if (!REVIEW_STATUSES.includes(job.status) || !job.workFolder) return null;
+  const report = jobReport(job);
+  if (!report) return job.status === 'NeedsHumanReview' ? null : h('div', { class: 'small muted', text: 'Carregando o relatório…' });
+  state.exclude = state.exclude || {};
+  const excluded = state.exclude[job.id] = state.exclude[job.id] || new Set();
+  state.reviewInput = state.reviewInput || {};
+  const input = state.reviewInput[job.id] = state.reviewInput[job.id] || { reason: '', step: 'edicao-vertical' };
+  const decide = (action, extra = {}) => act(() => api(`/api/production/jobs/${job.id}/decision/${action}`, 'POST',
+    { reason: input.reason || null, step: input.step, exclude: [...excluded], ...extra }), r => r.message);
+  const canDecide = ['WaitingApproval', 'Approved', 'NeedsHumanReview'].includes(job.status);
+  const released = job.releasedFolders || [];
+
+  const files = h('div', { class: 'review-files' }, report.arquivos.map(f => {
+    const approved = f.status === 'APROVADO';
+    const meta = [f.tipo === 'horizontal' ? 'Horizontal' : 'Vertical',
+      f.duracao_s ? duration(f.duracao_s) : null,
+      f.inicio_s != null ? `corte ${Math.round(f.inicio_s)}–${Math.round(f.fim_s)} s` : null,
+      f.nota != null ? `nota ${f.nota}` : null, f.categoria].filter(Boolean).join(' · ');
+    return h('label', { class: 'review-file' },
+      job.status === 'Approved' && approved
+        ? h('input', { type: 'checkbox', checked: !excluded.has(f.arquivo),
+          onchange: e => { if (e.target.checked) excluded.delete(f.arquivo); else excluded.add(f.arquivo); } })
+        : null,
+      pill(f.status, FILE_STATUS[f.status] || ''),
+      h('span', {}, h('span', { class: 'title small', text: f.titulo || f.arquivo }), h('span', { class: 'small muted', text: ` ${meta}` })));
+  }));
+
+  const list = (title, items, cls) => items && items.length
+    ? h('div', { class: 'small' }, h('strong', { text: title }), h('ul', {}, items.map(i => h('li', { class: cls || '', text: i })))) : null;
+
+  return h('div', { class: 'review-area' },
+    h('div', { class: 'row' },
+      h('div', { class: 'title', text: 'Revisão e aprovação' }),
+      h('div', { class: 'small muted', text: `${report.aprovados} de ${report.arquivos.length} aprovado(s) na revisão`
+        + (report.liberavel_automatico ? ' · sem pendências' : '') })),
+    files,
+    list('Pendências', report.problemas_pendentes, 'warn-text'),
+    list('Corrigido automaticamente', report.problemas_corrigidos),
+    released.length ? list('Liberado nas pastas de envio', released) : null,
+    canDecide || job.status === 'Rejected' ? h('div', { class: 'review-form' },
+      h('input', { type: 'text', class: 'input', placeholder: 'Motivo / instrução (opcional; vai para o Claude ao reprocessar)', value: input.reason,
+        oninput: e => { input.reason = e.target.value; } }),
+      h('select', { class: 'input', onchange: e => { input.step = e.target.value; } },
+        REPROCESS_STEPS.map(([value, label]) => h('option', { value, selected: value === input.step, text: `Reprocessar: ${label}` })))) : null,
+    h('div', { class: 'top-actions' },
+      job.status === 'WaitingApproval'
+        ? confirmButton('approve:' + job.id, 'Aprovar', 'Aprovar este job? Nada é publicado até você liberar.', () => decide('approve'), 'primary') : null,
+      job.status === 'Approved'
+        ? confirmButton('release:' + job.id, 'Liberar para publicação',
+          `Colocar ${report.arquivos.filter(f => f.status === 'APROVADO' && !excluded.has(f.arquivo)).length} vídeo(s) APROVADO(S) na fila de publicação? A agenda publica nos próximos horários.`,
+          () => decide('release'), 'primary') : null,
+      ['WaitingApproval', 'Approved'].includes(job.status)
+        ? h('button', { class: 'button small', type: 'button', text: 'Revisar manualmente', onclick: () => decide('review') }) : null,
+      canDecide || job.status === 'Rejected'
+        ? confirmButton('reprocess:' + job.id, 'Reprocessar', 'Refazer a partir da etapa escolhida? A versão atual vai para "anterior".', () => decide('reprocess')) : null,
+      canDecide ? confirmButton('reject:' + job.id, 'Reprovar', 'Reprovar este job? Nada será publicado; os arquivos ficam na pasta de trabalho.', () => decide('reject')) : null));
 }
 
 const DELIVERY_FOLDER = {
@@ -1058,8 +1243,31 @@ function renderProduction() {
           h('div', {}, h('div', { class: 'title', text: r.fileName }), h('div', { class: 'muted small', text: r.detail })),
           pill(r.state, RECORDING_STATE[r.state] || ''))))
       : emptyText('Nenhum arquivo na pasta de gravações.')),
+    reviewFolderCard(p.review),
     card('Jobs de produção', p.jobs.length ? p.jobs.map(job => productionJob(job, p.runningJobId)) : emptyText('Nenhuma gravação recebida ainda.')),
   ];
+}
+
+/**
+ * Pasta de revisão: os vídeos prontos ficam em _REVISAO\Horizontais e \Verticais. O usuário apaga o que não quer e
+ * conclui aqui: o que sobrou é aprovado e liberado (com descrição e thumbnail); job com tudo apagado é reprovado.
+ */
+function reviewFolderCard(review) {
+  if (!review || !review.folder) return null;
+  const total = review.horizontals + review.verticals;
+  const summary = total || review.removed
+    ? `${review.horizontals} horizontal(is) e ${review.verticals} vertical(is) na pasta`
+      + (review.removed ? ` · ${review.removed} apagado(s) (ficam de fora)` : '') + ` · ${review.jobs} gravação(ões)`
+    : 'Nenhum vídeo pronto esperando revisão.';
+  return card('Pasta de revisão',
+    h('p', { class: 'small', text: `Assista os vídeos em ${review.folder}\\Horizontais e \\Verticais, apague os que não quer publicar e clique em Concluir revisão. O que sobrar vai para as pastas de envio com título, descrição e thumbnail, e a agenda publica nos próximos horários. Apagar ali não apaga o original.` }),
+    h('div', { class: 'row' },
+      h('div', { class: 'small muted', text: summary }),
+      review.jobs
+        ? confirmButton('review-finish', 'Concluir revisão da pasta',
+          `Liberar para publicação os ${total} vídeo(s) que continuam na pasta? ${review.removed ? `Os ${review.removed} apagado(s) ficam de fora. ` : ''}Uma gravação com todos os vídeos apagados é reprovada.`,
+          () => act(() => api('/api/production/review/finish', 'POST'), r => r.message), 'primary')
+        : null));
 }
 
 // ---------- Radar de Conteúdo ----------
@@ -1274,17 +1482,101 @@ function renderStudio() {
   ].filter(Boolean);
 }
 
+// ---------- desempenho (fase 9) ----------
+
+const CONFIDENCE = { alta: 'ok', 'média': 'info', baixa: '' };
+const perfNum = v => v == null ? '—' : Number(v).toLocaleString('pt-BR');
+
+function renderPerformance() {
+  const p = state.performance;
+  if (!p) {
+    api('/api/performance').then(r => { state.performance = r; render(true); }).catch(e => { state.performance = { error: e.message }; render(true); });
+    return [card('Desempenho', emptyText('Carregando…'))];
+  }
+  if (p.error) return [card('Desempenho', h('p', { class: 'error-text', text: p.error }))];
+  const report = p.report;
+
+  const sources = card('Desempenho dos vídeos publicados',
+    h('p', { class: 'small muted', text: 'Métricas oficiais de cada rede, coletadas a cada 12 h na primeira semana, diárias até 30 dias e semanais até 90 dias (só leitura). '
+      + 'Os padrões servem de referência para a seleção de momentos, títulos e thumbnails; nenhuma regra, permissão ou publicação muda sozinha.' }),
+    h('div', { class: 'steps' }, p.sources.map(s => h('div', { class: 'step' },
+      pill(s.platform, s.isAvailable ? 'ok' : ''),
+      h('span', { class: 'small', text: s.capabilities }),
+      s.limitation ? h('span', { class: 'small warn-text', text: s.limitation }) : null))),
+    h('div', { class: 'small muted', text: 'TikTok: sem API aberta para métricas; informe os números no formulário abaixo.' }),
+    h('div', { class: 'top-actions' },
+      h('span', { class: 'small muted', text: p.lastRunUtc ? `Última coleta: ${fmtDateTime(p.lastRunUtc)}` : 'Nenhuma coleta desde que o serviço iniciou.' }),
+      h('button', { class: 'button small primary', type: 'button', text: 'Coletar agora',
+        onclick: () => act(() => api('/api/performance/collect', 'POST'), r => { state.performance = null; return r.message; }) })));
+
+  const patterns = card('Padrões encontrados',
+    h('ul', { class: 'small' }, report.regras.map(r => h('li', { class: 'muted', text: r }))),
+    report.padroes.length
+      ? h('div', { class: 'steps' }, report.padroes.map(i => h('div', { class: 'step' },
+          pill(`confiança ${i.confianca}`, CONFIDENCE[i.confianca] || ''), h('span', { class: 'small', text: i.texto }))))
+      : emptyText('Ainda não há dados suficientes para apontar padrões (mínimo de 6 vídeos por formato e 3 por grupo).'),
+    report.limitacoes.length ? h('ul', { class: 'small warn-text' }, report.limitacoes.map(l => h('li', { text: l }))) : null);
+
+  const formats = card('Por formato', report.formatos.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'perf-table' },
+    h('thead', {}, h('tr', {}, ['Rede', 'Formato', 'Vídeos', 'Com 7+ dias', 'Mediana de views', 'Retenção', 'Engajamento/mil', 'Melhor'].map(t => h('th', { text: t })))),
+    h('tbody', {}, report.formatos.map(f => h('tr', {},
+      h('td', { text: f.rede }), h('td', { text: f.formato }), h('td', { text: f.videos }), h('td', { text: f.com_7_dias }),
+      h('td', { text: perfNum(f.mediana_views_7d) }), h('td', { text: f.mediana_retencao == null ? '—' : f.mediana_retencao + ' %' }),
+      h('td', { text: perfNum(f.mediana_engajamento) }),
+      h('td', { text: f.melhores[0] ? `${f.melhores[0].titulo} (${perfNum(f.melhores[0].views)})` : '—' })))))) : emptyText('Nenhuma métrica coletada ainda.'));
+
+  const rows = card('Vídeos', p.rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'perf-table' },
+    h('thead', {}, h('tr', {}, ['Vídeo', 'Rede', 'Idade', 'Views', 'Views 7 dias', 'Retenção', 'Tempo médio', 'Curtidas', 'Coment.', 'Compart.', 'Salvam.', 'Inscritos', 'CTR', 'Fonte']
+      .map(t => h('th', { text: t })))),
+    h('tbody', {}, p.rows.map(r => h('tr', {},
+      h('td', { class: 'perf-title', text: r.title || '—' }), h('td', { text: `${r.platform} ${r.format}` }),
+      h('td', { text: r.ageHours < 48 ? `${Math.round(r.ageHours)} h` : `${Math.round(r.ageHours / 24)} d` }),
+      h('td', { text: perfNum(r.views) }), h('td', { text: perfNum(r.views7d) }),
+      h('td', { text: r.retention == null ? '—' : r.retention + ' %' }),
+      h('td', { text: r.averageViewSeconds == null ? '—' : r.averageViewSeconds + ' s' }),
+      h('td', { text: perfNum(r.likes) }), h('td', { text: perfNum(r.comments) }), h('td', { text: perfNum(r.shares) }), h('td', { text: perfNum(r.saves) }),
+      h('td', { text: perfNum(r.subscribersGained) }), h('td', { text: r.ctr == null ? '—' : r.ctr + ' %' }), h('td', { text: r.source })))))) : emptyText('Nenhuma métrica coletada ainda.'));
+
+  const field = (name, label, step = '1') => h('label', { class: 'field' }, h('span', { text: label }), h('input', { type: 'number', name, min: '0', step }));
+  const manual = card('Informar números à mão',
+    h('p', { class: 'small muted', text: 'Para o TikTok ou o que a API não informa (ex.: CTR). Campos vazios ficam como "não informado"; cada envio entra no histórico.' }),
+    h('form', { onsubmit: e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const value = k => f.get(k) === '' ? null : Number(f.get(k));
+      act(() => api('/api/performance/manual', 'POST', {
+        videoId: f.get('videoId'), platform: f.get('platform'), views: value('views'), likes: value('likes'), comments: value('comments'),
+        shares: value('shares'), saves: value('saves'), subscribersGained: value('subs'), ctr: value('ctr'),
+        averageViewSeconds: value('avg'), averageViewPercent: value('retention'),
+      }), r => { state.performance = null; e.target.reset(); return r.message; });
+    } },
+      h('div', { class: 'fields' },
+        h('label', { class: 'field' }, h('span', { text: 'Vídeo' }), h('select', { name: 'videoId', required: true },
+          p.videos.map(v => h('option', { value: v.id, text: `${v.title || 'sem título'} (${v.format})` })))),
+        h('label', { class: 'field' }, h('span', { text: 'Rede' }), h('select', { name: 'platform' },
+          ['TikTok', 'Instagram', 'YouTube', 'Facebook'].map(x => h('option', { value: x, text: x })))),
+        field('views', 'Visualizações'), field('likes', 'Curtidas'), field('comments', 'Comentários'), field('shares', 'Compartilhamentos'),
+        field('saves', 'Salvamentos'), field('subs', 'Inscritos/seguidores ganhos'), field('retention', 'Retenção média (%)', '0.1'),
+        field('avg', 'Tempo médio assistido (s)', '0.1'), field('ctr', 'CTR da thumbnail (%)', '0.01')),
+      h('div', { class: 'form-actions' }, h('button', { class: 'button primary', type: 'submit', text: 'Registrar' }))));
+
+  return [sources, patterns, formats, rows, manual];
+}
+
 const RENDERERS = {
   overview: renderOverview,
   radar: renderRadar,
   studio: renderStudio,
   production: renderProduction,
+  performance: renderPerformance,
   queue: renderQueue,
   history: renderHistory,
   problems: renderProblems,
   accounts: renderAccounts,
   schedule: renderSchedule,
   notifications: renderNotifications,
+  // Buffer e provedores (buffer.js).
+  buffer: () => renderBuffer(),
 };
 
 // ---------- montagem ----------
@@ -1344,7 +1636,7 @@ function render(force) {
   const watching = document.querySelector('.deliverables:hover')
     || [...document.querySelectorAll('.deliverables video')].some(v => !v.paused)
     // Nem enquanto o usuário digita nos formulários do Radar (tags, horário).
-    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form'));
+    || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#tab-radar form, .review-area, #tab-performance form, #tab-buffer form'));
   if ((state.tab !== 'schedule' || !state.scheduleDirty || force) && (!pickingTime || force) && (!readingChart || force) && (!watching || force)) {
     const panel = document.getElementById('tab-' + state.tab);
     const scroll = window.scrollY;

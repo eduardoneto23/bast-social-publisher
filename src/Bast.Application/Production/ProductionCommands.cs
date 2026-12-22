@@ -25,6 +25,24 @@ public sealed class ProductionCommands(IDbContextFactory<BastDbContext> factory,
     /// </summary>
     public async Task<(CommandResult Result, string Message, IReadOnlyList<string> Problems)> CompleteExternalAsync(Guid jobId, string stepName, CancellationToken ct)
     {
+        // Duas entregas do mesmo job ao mesmo tempo (duas sessões do Claude) são conferidas uma depois da outra: a
+        // segunda vê a etapa já concluída em vez de completar e conferir o plano em paralelo.
+        var gate = CompleteGates.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await CompleteExternalCoreAsync(jobId, stepName, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> CompleteGates = new();
+
+    private async Task<(CommandResult Result, string Message, IReadOnlyList<string> Problems)> CompleteExternalCoreAsync(Guid jobId, string stepName, CancellationToken ct)
+    {
         await using var db = await factory.CreateDbContextAsync(ct);
         var job = await db.ProductionJobs.Include(j => j.Steps).FirstOrDefaultAsync(j => j.Id == jobId, ct);
         if (job is null) return (CommandResult.NotFound, "Job não encontrado.", []);
@@ -53,6 +71,8 @@ public sealed class ProductionCommands(IDbContextFactory<BastDbContext> factory,
             return (CommandResult.NotAllowed, "Entrega recusada.", check.Problems);
         }
 
+        if (check.Redo.Count > 0) return await RedoAsync(db, job, step, check, now, ct);
+
         step.State = ProductionStepState.Done;
         step.Error = null;
         step.Output = check.Summary;
@@ -76,15 +96,71 @@ public sealed class ProductionCommands(IDbContextFactory<BastDbContext> factory,
         return (CommandResult.Done, check.Review is null ? "Etapa entregue: " + check.Summary : "Entregue, mas parado para revisão humana.", []);
     }
 
-    /// <summary>O usuário revisou o que parou o job (cena sensível, alerta) e libera a continuação.</summary>
-    public async Task<(CommandResult Result, string Message)> ContinueAfterReviewAsync(Guid jobId, CancellationToken ct) =>
-        await ChangeAsync(jobId, job =>
+    public const string RedoLogPrefix = "Refazendo";
+
+    /// <summary>
+    /// A revisão pediu para refazer edições (o plano já foi ajustado pelo Claude): os arquivos atuais vão para
+    /// "anterior" e as etapas de edição pedidas voltam a esperar, junto com as revisões depois delas. No máximo
+    /// <see cref="VisualQaStep.MaxRedoRounds"/> rodadas; passou disso, revisão humana.
+    /// </summary>
+    private async Task<(CommandResult, string, IReadOnlyList<string>)> RedoAsync(BastDbContext db, ProductionJob job, ProductionStep step,
+        ExternalStepCheck check, DateTime now, CancellationToken ct)
+    {
+        var rounds = await db.ProductionLogs.CountAsync(l => l.JobId == job.Id && l.Step == step.Name && l.Message.StartsWith(RedoLogPrefix), ct);
+        if (rounds >= VisualQaStep.MaxRedoRounds)
         {
-            if (job.Status != ProductionStatus.NeedsHumanReview) return (CommandResult.NotAllowed, "O job não está em revisão humana.");
-            job.Status = ProductionStatus.Analyzing;
-            job.CurrentStep = "Revisado pelo usuário; continua no próximo ciclo";
-            return (CommandResult.Done, "Revisão registrada: o job continua de onde parou.");
-        }, "revisao", "Revisado e liberado pelo usuário.", ct);
+            step.State = ProductionStepState.Done;
+            step.Error = null;
+            step.Output = check.Summary;
+            var reason = $"a revisão visual ainda pede correção depois de {rounds} rodada(s) refeitas ({string.Join(", ", check.Redo)}).";
+            job.Status = ProductionStatus.NeedsHumanReview;
+            job.CurrentStep = "Revisão humana: " + reason;
+            job.UpdatedAtUtc = now;
+            ProductionJournal.Add(db, job.Id, now, ProductionLogLevel.Warning, step.Name, "Parado para revisão humana: " + reason);
+            await NotificationOutbox.AddAsync(db, NotificationKind.ProductionAlert, $"production:{job.Id}:review:{step.Name}:redo",
+                $"Produção de {job.SourceFileName} precisa da sua revisão: {reason}", now, ct);
+            await db.SaveChangesAsync(ct);
+            return (CommandResult.Done, "Limite de rodadas atingido: parado para revisão humana.", []);
+        }
+
+        var first = job.Steps.Where(s => check.Redo.Contains(s.Name)).Min(s => s.Order);
+        var moved = check.Redo.Sum(name => VisualQaStep.ArchiveOutputs(job.WorkFolder!, name));
+        foreach (var reset in job.Steps.Where(s => s.Order >= first && s.Order <= step.Order &&
+                                                   (check.Redo.Contains(s.Name) || s.Name is TechnicalQaStep.StepName or VisualQaStep.StepName)))
+        {
+            reset.State = ProductionStepState.Pending;
+            reset.Error = null;
+            reset.Output = null;
+            reset.StartedAtUtc = null;
+            reset.FinishedAtUtc = null;
+        }
+
+        step.Output = check.Summary;
+        job.Status = ProductionStatus.QualityCheck;
+        job.LastError = null;
+        job.UpdatedAtUtc = now;
+        job.CurrentStep = $"Revisão visual pediu para refazer {string.Join(", ", check.Redo)} (rodada {rounds + 1} de {VisualQaStep.MaxRedoRounds})";
+        ProductionJournal.Add(db, job.Id, now, ProductionLogLevel.Warning, step.Name,
+            $"{RedoLogPrefix} {string.Join(", ", check.Redo)} (rodada {rounds + 1}); {moved} arquivo(s) guardados em \"anterior\". {check.Summary}");
+        await db.SaveChangesAsync(ct);
+        return (CommandResult.Done, $"Refazendo {string.Join(", ", check.Redo)} (rodada {rounds + 1} de {VisualQaStep.MaxRedoRounds}).", []);
+    }
+
+    /// <summary>O usuário revisou o que parou o job (cena sensível, alerta) e libera a continuação.</summary>
+    public async Task<(CommandResult Result, string Message)> ContinueAfterReviewAsync(Guid jobId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var job = await db.ProductionJobs.Include(j => j.Steps).FirstOrDefaultAsync(j => j.Id == jobId, ct);
+        if (job is null) return (CommandResult.NotFound, "Job não encontrado.");
+        if (job.Status != ProductionStatus.NeedsHumanReview) return (CommandResult.NotAllowed, "O job não está em revisão humana.");
+        var finished = job.Steps.Count > 0 && job.Steps.All(s => s.State is ProductionStepState.Done or ProductionStepState.Skipped);
+        job.Status = finished ? ProductionStatus.WaitingApproval : ProductionStatus.Analyzing;
+        job.CurrentStep = finished ? "Revisado pelo usuário: aguardando a sua decisão" : "Revisado pelo usuário; continua no próximo ciclo";
+        job.UpdatedAtUtc = Now;
+        ProductionJournal.Add(db, job.Id, Now, ProductionLogLevel.Info, "revisao", "Revisado e liberado pelo usuário.");
+        await db.SaveChangesAsync(ct);
+        return (CommandResult.Done, finished ? "Revisão registrada: o job volta para a aprovação." : "Revisão registrada: o job continua de onde parou.");
+    }
 
     public async Task<(CommandResult Result, string Message)> AuthorizeAsync(Guid jobId, CancellationToken ct) =>
         await ChangeAsync(jobId, job =>

@@ -1,0 +1,5 @@
+# fonte Impact (Microsoft): copiar de C:\Windows\Fonts\impact.ttf, nao versionar
+assets/fonts/*.ttf
+# gerados a cada render
+cenas/
+renders/

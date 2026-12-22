@@ -45,6 +45,12 @@ public sealed class BastOptions
     /// <summary>Espaço livre que sempre sobra no disco de trabalho: abaixo disso nenhum job começa.</summary>
     public int ProductionReserveGb { get; set; } = 50;
 
+    /// <summary>
+    /// Depois da liberação, a gravação original e a pasta de trabalho do job vão para "BAST LIXEIRA" (raiz do disco) e
+    /// são apagadas de vez depois destes dias. 0 desliga a limpeza (nada sai do lugar).
+    /// </summary>
+    public int ProductionTrashDays { get; set; } = 7;
+
     /// <summary>Gravações mais curtas que isto são testes e não viram job.</summary>
     public int ProductionMinDurationSeconds { get; set; } = 300;
 
@@ -80,4 +86,20 @@ public sealed class BastOptions
 
     /// <summary>Pasta dos scripts da produção. Vazio = "producao" ao lado do serviço (copiada na publicação).</summary>
     public string ProductionScriptsFolder { get; set; } = "";
+
+    /// <summary>
+    /// Fluxo econômico na edição: a análise gera o pacote de edição (1 - analise\pacote: panorama, 12 candidatos com
+    /// quadros, transcrição com IDs) e a tarefa do Claude decide com ele em vez de abrir todas as folhas. Desligado =
+    /// comportamento anterior. A seleção sempre aceita decisoes_edicao.json (completado localmente) e o plano antigo.
+    /// </summary>
+    public bool ProductionEconomyEditing { get; set; }
+
+    /// <summary>Fluxo econômico nas capas: montagem local (rembg + Sharp) em vez do Canva. Desligado = Canva.</summary>
+    public bool ProductionEconomyThumbnails { get; set; }
+
+    /// <summary>
+    /// Revisão visual numa correção: o parecer de um arquivo final idêntico (mesmo SHA-256 e mesmos critérios) pode ser
+    /// reaproveitado. Desligado = todo arquivo é revisto de novo.
+    /// </summary>
+    public bool ProductionEconomyQaReuse { get; set; }
 }

@@ -22,6 +22,7 @@ $videoExt = '.mp4', '.mov', '.m4v', '.webm'
 $imageExt = '.jpg', '.jpeg', '.png'
 $generic = '^(video|vídeo|final|export|render|untitled|sem t[ií]tulo|novo)[\s_\-]*\d*$'
 $result = @()
+$excluidas = Get-Excluidas $Root
 
 if (Test-Path $inbox) {
     foreach ($dir in Get-ChildItem $inbox -Directory) {
@@ -34,6 +35,7 @@ if (Test-Path $inbox) {
         $images = @($allImages | Where-Object { -not (Test-Reference $_) })
         # Com imagem e com .txt já está completa (o mover-para-youtube.ps1 cuida). Com imagem e sem .txt falta só a legenda.
         if ($videos.Count -ne 1 -or ($texts.Count -gt 0 -and ($images.Count -gt 0 -or -not $lane.NeedsThumbnail))) { continue }
+        if (Test-Excluida $excluidas $videos[0]) { continue }
 
         $newest = ($files | Measure-Object LastWriteTimeUtc -Maximum).Maximum
         if (((Get-Date).ToUniversalTime() - $newest).TotalSeconds -lt $StableSeconds) { continue }

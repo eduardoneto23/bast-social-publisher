@@ -37,10 +37,17 @@ public sealed class FakeMeta : HttpMessageHandler, IHttpClientFactory
     public int MediaPublishCalls { get; private set; }
     public string? InstagramCaption { get; private set; }
     public List<string?> InstagramCoverUrls { get; } = [];
+    public List<string?> InstagramThumbOffsets { get; } = [];
     public string ContainerStatus { get; set; } = "FINISHED";
     public Dictionary<string, byte[]> ContainerUploads { get; } = [];
     public bool InstagramPublished { get; private set; }
     public string? InstagramMediaUrl { get; set; } = "https://cdn.exemplo/reel-1.mp4?oe=ABC";
+    public Dictionary<string, long> InstagramDeclaredSize { get; } = [];
+    public List<long> InstagramUploadOffsets { get; } = [];
+    /// <summary>Quantos envios seguidos o servidor de upload corta no meio.</summary>
+    public int CutInstagramUploads { get; set; }
+    /// <summary>Informa video_status.uploading_phase na consulta do contêiner (como a documentação mostra).</summary>
+    public bool ReportUploadPhase { get; set; }
 
     public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
 
@@ -143,13 +150,30 @@ public sealed class FakeMeta : HttpMessageHandler, IHttpClientFactory
             if (form["media_type"] != "REELS" || form["upload_type"] != "resumable") return Error(100, "Invalid parameter");
             InstagramCaption = form["caption"];
             InstagramCoverUrls.Add(form["cover_url"]);
+            InstagramThumbOffsets.Add(form["thumb_offset"]);
             var id = $"c{++ContainersCreated}";
             return Json($$"""{"id":"{{id}}","uri":"https://rupload.facebook.com/ig-api-upload/v27.0/{{id}}"}""");
         }
 
         if (uri.Host == "rupload.facebook.com" && path.Contains("/ig-api-upload/", StringComparison.Ordinal))
         {
-            ContainerUploads[path[(path.LastIndexOf('/') + 1)..]] = await request.Content!.ReadAsByteArrayAsync(ct);
+            var container = path[(path.LastIndexOf('/') + 1)..];
+            var offset = request.Content!.Headers.TryGetValues("offset", out var o) ? long.Parse(o.Single()) : 0;
+            InstagramDeclaredSize[container] = long.Parse(request.Content.Headers.GetValues("file_size").Single());
+            InstagramUploadOffsets.Add(offset);
+            var have = ContainerUploads.TryGetValue(container, out var got) ? got : [];
+            if (offset != (offset == 0 ? 0 : have.Length)) return Json("""{"debug_info":{"retriable":false,"type":"OffsetError","message":"offset inesperado"}}""", HttpStatusCode.BadRequest);
+            var bytes = await request.Content.ReadAsByteArrayAsync(ct);
+            var start = offset == 0 ? [] : have;
+            if (CutInstagramUploads > 0)
+            {
+                // Servidor de upload que corta o envio no meio: guarda só uma parte e responde o erro visto na prática.
+                CutInstagramUploads--;
+                ContainerUploads[container] = [.. start, .. bytes.Take(bytes.Length / 2)];
+                return Json("""{"debug_info":{"retriable":false,"type":"ProcessingFailedError","message":"Request processing failed"}}""", HttpStatusCode.BadRequest);
+            }
+
+            ContainerUploads[container] = [.. start, .. bytes];
             return Json("""{"success":true,"message":"Upload successful."}""");
         }
 
@@ -170,8 +194,14 @@ public sealed class FakeMeta : HttpMessageHandler, IHttpClientFactory
         var last = path[(path.LastIndexOf('/') + 1)..];
         if (last.StartsWith('c'))
         {
-            var status = InstagramPublished ? "PUBLISHED" : ContainerStatus;
-            return Json($$"""{"status_code":"{{status}}","status":"{{(status == "ERROR" ? "2207026: formato de vídeo não suportado" : status)}}","id":"{{last}}"}""");
+            var received = ContainerUploads.TryGetValue(last, out var part) ? part.Length : 0;
+            var complete = InstagramDeclaredSize.TryGetValue(last, out var declared) && received == declared;
+            var status = InstagramPublished ? "PUBLISHED"
+                : ContainerStatus is "ERROR" or "EXPIRED" || complete || !ReportUploadPhase ? ContainerStatus : "IN_PROGRESS";
+            var phase = ReportUploadPhase
+                ? $$$""","video_status":{"uploading_phase":{"status":"{{{(complete ? "complete" : "in_progress")}}}","bytes_transferred":{{{received}}}}}"""
+                : "";
+            return Json($$"""{"status_code":"{{status}}","status":"{{(status == "ERROR" ? "2207026: formato de vídeo não suportado" : status)}}","id":"{{last}}"{{phase}}}""");
         }
 
         return Error(100, "Unsupported request");
@@ -623,6 +653,135 @@ public class InstagramConnectorTests
     }
 
     [Fact]
+    public async Task Cut_upload_resumes_from_the_received_byte_in_the_same_container()
+    {
+        using var h = new MetaHarness();
+        h.Meta.ReportUploadPhase = true;
+        h.Meta.CutInstagramUploads = 2;
+
+        var sent = await h.Instagram.PublishAsync(h.Request(), default);
+
+        // Duas quedas, duas retomadas a partir do que chegou: o arquivo fica inteiro no mesmo contêiner.
+        Assert.Equal(PublishOutcomeKind.Processing, sent.Kind);
+        Assert.Equal(1, h.Meta.ContainersCreated);
+        Assert.Equal(3, h.Meta.InstagramUploadOffsets.Count);
+        Assert.Equal(0, h.Meta.InstagramUploadOffsets[0]);
+        Assert.True(h.Meta.InstagramUploadOffsets[1] > 0 && h.Meta.InstagramUploadOffsets[2] > h.Meta.InstagramUploadOffsets[1]);
+        Assert.Equal(h.FileBytes, h.Meta.ContainerUploads["c1"]);
+
+        var published = await h.Instagram.CheckAsync(h.Request(), default);
+        Assert.Equal(PublishOutcomeKind.Published, published.Kind);
+        Assert.Equal(1, h.Meta.MediaPublishCalls);
+    }
+
+    [Fact]
+    public async Task Folder_moved_after_a_cut_upload_does_not_freeze_the_publication()
+    {
+        // Caso real (Impala, 09/12): o upload caiu no meio e a pasta passou de AGENDADOS para PUBLICANDO.
+        // Antes, cada consulta tentava ler o caminho antigo, dava "arquivo não encontrado" tratado como queda de rede,
+        // e o Reel ficava em processamento para sempre.
+        using var h = new MetaHarness();
+        h.Meta.ReportUploadPhase = true;
+        h.Meta.CutInstagramUploads = 100;
+        await h.Instagram.PublishAsync(h.Request(), default);
+
+        var moved = Path.Combine(h.Env.Root, "publicando", "video.mp4");
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(h.VideoPath, moved);
+        h.Meta.CutInstagramUploads = 0;
+
+        var check = await h.Instagram.CheckAsync(h.Request() with { VideoPath = moved }, default);
+        Assert.Equal(PublishOutcomeKind.Processing, check.Kind);
+        Assert.Null(check.Error);
+    }
+
+    [Fact]
+    public async Task Incomplete_container_without_upload_record_is_discarded_and_redone()
+    {
+        using var h = new MetaHarness();
+        h.Meta.ReportUploadPhase = true;
+        h.Meta.CutInstagramUploads = 100;
+        await h.Instagram.PublishAsync(h.Request(), default);
+        Assert.Equal("container:c1", h.SavedIds.Last());
+
+        // Serviço reiniciado: o registro do envio (memória) se perdeu e o contêiner nunca vai terminar.
+        var restarted = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions()), h.Files);
+        var redo = await restarted.CheckAsync(h.Request(), default);
+        Assert.Equal(PublishOutcomeKind.Transient, redo.Kind);
+        Assert.Contains("refeito do início", redo.Error);
+        Assert.Equal("", h.SavedIds.Last());
+
+        h.Meta.CutInstagramUploads = 0;
+        Assert.Equal(PublishOutcomeKind.Processing, (await restarted.PublishAsync(h.Request(), default)).Kind);
+        Assert.Equal(2, h.Meta.ContainersCreated);
+        Assert.Equal(PublishOutcomeKind.Published, (await restarted.CheckAsync(h.Request(), default)).Kind);
+        Assert.Equal(1, h.Meta.MediaPublishCalls);
+    }
+
+    [Fact]
+    public async Task Missing_video_file_during_upload_is_not_treated_as_offline()
+    {
+        using var h = new MetaHarness();
+        var outcome = await h.Instagram.PublishAsync(h.Request() with { VideoPath = Path.Combine(h.Env.Root, "sumiu.mp4") }, default);
+
+        Assert.Equal(PublishOutcomeKind.Transient, outcome.Kind);
+        Assert.Contains("mudou de lugar", outcome.Error);
+        Assert.Equal("", h.SavedIds.Last());
+        Assert.Equal(0, h.Meta.MediaPublishCalls);
+    }
+
+    [Fact]
+    public async Task Upload_that_never_completes_is_redone_once_with_the_lighter_copy()
+    {
+        using var h = new MetaHarness();
+        var light = Path.Combine(h.Env.Root, "leve.mp4");
+        var lightBytes = RandomNumberGenerator.GetBytes(1000);
+        File.WriteAllBytes(light, lightBytes);
+        var compactor = new FakeCompactor(light);
+        var instagram = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions()), null, compactor);
+        h.Meta.ReportUploadPhase = true;
+        h.Meta.CutInstagramUploads = 100;
+
+        await instagram.PublishAsync(h.Request(), default);
+        Assert.Equal(1 + InstagramConnector.MaxResumes, h.Meta.InstagramUploadOffsets.Count);
+
+        // O contêiner não terminou: depois do erro, nada de contêiner novo até o arquivo comprovadamente não passar.
+        h.Meta.ContainerStatus = "ERROR";
+        var redo = await instagram.CheckAsync(h.Request(), default);
+        Assert.Equal(PublishOutcomeKind.Transient, redo.Kind);
+        Assert.Contains("cópia mais leve", redo.Error);
+        Assert.Equal("", h.SavedIds.Last());
+
+        h.Meta.CutInstagramUploads = 0;
+        h.Meta.ContainerStatus = "FINISHED";
+        await instagram.PublishAsync(h.Request(), default);
+        Assert.Equal(lightBytes, h.Meta.ContainerUploads["c2"]);
+        Assert.Equal(PublishOutcomeKind.Published, (await instagram.CheckAsync(h.Request(), default)).Kind);
+        Assert.Equal(h.FileBytes, File.ReadAllBytes(h.VideoPath));
+    }
+
+    [Fact]
+    public async Task Lighter_copy_that_also_fails_is_a_permanent_failure()
+    {
+        using var h = new MetaHarness();
+        var light = Path.Combine(h.Env.Root, "leve.mp4");
+        File.WriteAllBytes(light, RandomNumberGenerator.GetBytes(1000));
+        var instagram = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions()), null, new FakeCompactor(light));
+        h.Meta.ReportUploadPhase = true;
+        h.Meta.CutInstagramUploads = 1000;
+        h.Meta.ContainerStatus = "ERROR";
+
+        await instagram.PublishAsync(h.Request(), default);
+        Assert.Equal(PublishOutcomeKind.Transient, (await instagram.CheckAsync(h.Request(), default)).Kind);
+        await instagram.PublishAsync(h.Request(), default);
+        var final = await instagram.CheckAsync(h.Request(), default);
+
+        Assert.Equal(PublishOutcomeKind.Permanent, final.Kind);
+        Assert.Equal(2, h.Meta.ContainersCreated);
+        Assert.Equal(0, h.Meta.MediaPublishCalls);
+    }
+
+    [Fact]
     public async Task Rejected_video_is_a_permanent_failure_with_the_platform_reason()
     {
         using var h = new MetaHarness();
@@ -730,6 +889,54 @@ public class ReelCoverTests
         h.Meta.ContainerStatus = "FINISHED";
         Assert.Equal(PublishOutcomeKind.Published, (await h.Instagram.CheckAsync(h.Request(cover), default)).Kind);
         Assert.Empty(h.Files.Open);
+    }
+
+    [Fact]
+    public async Task Without_the_cover_link_the_cover_is_the_video_frame_most_like_the_reference()
+    {
+        using var h = new MetaHarness();
+        var finder = new FakeCoverFinder { Offset = TimeSpan.FromMilliseconds(43_500) };
+        var instagram = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions()), h.Files, null, finder);
+        var cover = Cover(h);
+        var reference = Path.Combine(Path.GetDirectoryName(h.VideoPath)!, "referencia.png");
+        File.WriteAllBytes(reference, [1, 2, 3]);
+
+        var sent = await instagram.PublishAsync(h.Request(cover), default);
+
+        Assert.Equal(PublishOutcomeKind.Processing, sent.Kind);
+        Assert.Equal("43500", Assert.Single(h.Meta.InstagramThumbOffsets));
+        Assert.Null(Assert.Single(h.Meta.InstagramCoverUrls));
+        Assert.Equal(reference, Assert.Single(finder.Images));
+        Assert.Empty(h.Files.Open);
+    }
+
+    [Fact]
+    public async Task Without_a_matching_frame_or_with_the_frame_cover_off_the_reel_goes_with_the_automatic_cover()
+    {
+        using var h = new MetaHarness();
+        var noMatch = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions()), h.Files, null, new FakeCoverFinder());
+        await noMatch.PublishAsync(h.Request(Cover(h)), default);
+        Assert.Null(Assert.Single(h.Meta.InstagramThumbOffsets));
+
+        using var h2 = new MetaHarness();
+        var finder = new FakeCoverFinder { Offset = TimeSpan.FromSeconds(2) };
+        var off = new InstagramConnector(h2.Meta, h2.Auth, Options.Create(new InstagramOptions { UseCoverFrame = false }), h2.Files, null, finder);
+        await off.PublishAsync(h2.Request(Cover(h2)), default);
+        Assert.Null(Assert.Single(h2.Meta.InstagramThumbOffsets));
+        Assert.Empty(finder.Images);
+    }
+
+    [Fact]
+    public async Task Cover_link_takes_precedence_over_the_video_frame()
+    {
+        using var h = new MetaHarness();
+        var finder = new FakeCoverFinder { Offset = TimeSpan.FromSeconds(2) };
+        var instagram = new InstagramConnector(h.Meta, h.Auth, Options.Create(new InstagramOptions { UseCover = true }), h.Files, null, finder);
+
+        await instagram.PublishAsync(h.Request(Cover(h)), default);
+
+        Assert.NotNull(Assert.Single(h.Meta.InstagramCoverUrls));
+        Assert.Null(Assert.Single(h.Meta.InstagramThumbOffsets));
     }
 
     [Fact]

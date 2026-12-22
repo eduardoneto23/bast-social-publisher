@@ -1,4 +1,4 @@
-namespace Bast.Domain;
+﻿namespace Bast.Domain;
 
 /// <summary>
 /// Situação de um job de produção (uma gravação do OBS virando vídeos). Renderizado, aprovado no QA,
@@ -23,6 +23,9 @@ public enum ProductionStatus
     Failed,
     Cancelled,
     NeedsHumanReview,
+
+    /// <summary>Reprovado pelo usuário: nada é publicado; os arquivos ficam na pasta de trabalho.</summary>
+    Rejected,
 }
 
 public enum ProductionStepState
@@ -89,9 +92,18 @@ public sealed class ProductionJob
     public DateTime UpdatedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
 
+    /// <summary>Quando o usuário (ou a publicação automática do que foi APROVADO) aprovou o job.</summary>
+    public DateTime? ApprovedAtUtc { get; set; }
+
+    /// <summary>Quando os arquivos aprovados foram colocados nas pastas de envio (liberados para publicação).</summary>
+    public DateTime? ReleasedAtUtc { get; set; }
+
+    /// <summary>Pastas criadas nas pastas de envio na liberação, uma por linha (acompanham a publicação).</summary>
+    public string? ReleasedFolders { get; set; }
+
     public List<ProductionStep> Steps { get; set; } = [];
 
-    public bool IsFinished => Status is ProductionStatus.Published or ProductionStatus.Cancelled or ProductionStatus.Failed;
+    public bool IsFinished => Status is ProductionStatus.Published or ProductionStatus.Cancelled or ProductionStatus.Failed or ProductionStatus.Rejected;
 }
 
 /// <summary>Uma etapa do pipeline de um job. Etapa concluída e validada nunca é refeita numa retomada.</summary>

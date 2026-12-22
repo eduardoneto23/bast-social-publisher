@@ -1,6 +1,13 @@
-﻿# Pasta principal do BAST: parâmetro, senão Bast:RootFolder do appsettings.Local.json do serviço.
+﻿# Pasta principal do BAST (filas): parâmetro, senão a variável BAST_RAIZ_FILAS (raiz de teste do despachante), senão
+# Bast:RootFolder do appsettings.Local.json do serviço.
 function Resolve-Root([string]$Given) {
     if ($Given) { return $Given }
+    if ($env:BAST_RAIZ_FILAS) { return $env:BAST_RAIZ_FILAS }
+    return Resolve-ToolsRoot
+}
+
+# Pasta principal de produção, onde ficam as ferramentas (SYSTEM\tools): ignora a raiz de teste das filas.
+function Resolve-ToolsRoot {
     $settings = Join-Path $PSScriptRoot '..\..\src\Bast.Service\appsettings.Local.json'
     if (Test-Path $settings) {
         $value = (Get-Content $settings -Raw | ConvertFrom-Json).Bast.RootFolder
@@ -21,10 +28,26 @@ function Test-InUse($files) {
 # Ampliação com IA (Real-ESRGAN, roda na placa de vídeo): SYSTEM\tools\realesrgan da pasta principal.
 # Nulo quando não está instalado; aí os recortes são ampliados do jeito comum.
 function Resolve-Upscaler {
-    try { $root = Resolve-Root '' } catch { return $null }
+    try { $root = Resolve-ToolsRoot } catch { return $null }
     $exe = Join-Path $root 'SYSTEM\tools\realesrgan\realesrgan-ncnn-vulkan.exe'
     if (Test-Path -LiteralPath $exe) { return $exe }
     return $null
+}
+
+# Vídeos que o usuário tirou das capas automáticas (SYSTEM\capas-excluidas.json na raiz das filas), identificados pelo
+# vídeo (tamanho e SHA-256), não pelo nome da pasta: nem a lista de pendentes nem o movimentador mexem neles.
+function Get-Excluidas([string]$Root) {
+    $f = Join-Path $Root 'SYSTEM\capas-excluidas.json'
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    $lista = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json    # PowerShell 5: o array vem como um objeto só
+    @(foreach ($x in $lista) { if ($x -and $x.sha256) { $x } })
+}
+function Test-Excluida($excluidas, $video) {
+    if (-not $video) { return $false }
+    foreach ($x in @($excluidas | Where-Object { [int64]$_.tamanho -eq $video.Length })) {
+        if ((Get-FileHash -LiteralPath $video.FullName -Algorithm SHA256).Hash -ieq $x.sha256) { return $true }
+    }
+    return $false
 }
 
 # Imagem de referência que o usuário põe na pasta (referencia.png/.jpg): não é a thumbnail.

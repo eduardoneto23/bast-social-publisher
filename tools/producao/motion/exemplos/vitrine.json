@@ -1,0 +1,15 @@
+[
+  {"tipo": "dica", "n": 4, "titulo": "Nitro", "t0": 0.2, "t1": 3.2},
+  {"tipo": "selo", "texto": "Testado no jogo", "cor": "verde", "t0": 0.7, "t1": 3.2},
+  {"tipo": "anel", "x": 474, "y": 474, "r": 62, "texto": "Tem nitro", "t0": 1.0, "t1": 3.5},
+  {"tipo": "holofote", "x": 960, "y": 540, "w": 640, "h": 400, "t0": 3.6, "t1": 5.8},
+  {"tipo": "contorno", "x": 960, "y": 540, "w": 480, "h": 260, "estilo": "cantos", "texto": "Área de interesse", "t0": 3.7, "t1": 5.8},
+  {"tipo": "seta", "de": [1420, 250], "para": [1230, 430], "curva": 0.3, "t0": 4.0, "t1": 5.8},
+  {"tipo": "palavra", "texto": "Carro roubado|pode vir vazio", "x": 960, "y": 800, "t0": 5.9, "t1": 8.0},
+  {"tipo": "botao", "texto": "{tri} {tri} duas vezes rápido", "toques": 2, "t0": 8.1, "t1": 10.1},
+  {"tipo": "alerta", "texto": "Cuidado: fica destrancado", "x": 960, "y": 300, "t0": 8.3, "t1": 10.1},
+  {"tipo": "contador", "de": 0, "ate": 12500, "prefixo": "$", "rotulo": "Scooter Bros Premium", "x": 760, "y": 480, "t0": 10.2, "t1": 12.0},
+  {"tipo": "etiqueta", "x": 1500, "y": 620, "texto": "Motor danificado", "sub": "o ícone fica vermelho", "t0": 10.3, "t1": 12.0},
+  {"tipo": "contorno", "x": 1500, "y": 620, "w": 300, "h": 90, "estilo": "linha", "t0": 10.2, "t1": 12.0},
+  {"tipo": "bloco", "n": 2, "titulo": "Combate e furtividade", "t0": 12.1, "t1": 14.0}
+]

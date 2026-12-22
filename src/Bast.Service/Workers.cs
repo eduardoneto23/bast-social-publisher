@@ -1,4 +1,4 @@
-using Bast.Application;
+﻿using Bast.Application;
 using Bast.Application.Import;
 using Bast.Application.Publishing;
 using Bast.Infrastructure;
@@ -151,7 +151,10 @@ public sealed class TelegramButtonsWorker(Bast.Notifications.Telegram.TelegramBo
 /// </summary>
 public sealed class ProductionWorker(Bast.Application.Production.RecordingScanner scanner, Bast.Application.Production.ProductionRunner runner,
     Bast.Application.Radar.RadarService radar, Bast.Application.Radar.StudioService studio,
-    BastOptions options, ILogger<ProductionWorker> logger) : BackgroundService
+    Bast.Application.Production.ProductionDecisions decisions, Bast.Application.Production.ReviewFolder review,
+    Bast.Application.Production.ProductionCleanup cleanup,
+    Bast.Application.Performance.PerformanceCollector performance,
+    Bast.Application.Performance.PerformanceAnalyzer learnings, BastOptions options, ILogger<ProductionWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -169,6 +172,13 @@ public sealed class ProductionWorker(Bast.Application.Production.RecordingScanne
         await Task.WhenAll(
             LoopAsync("varredura de gravações", async ct => { await scanner.ScanAsync(ct); return false; }, interval, stoppingToken),
             LoopAsync("etapas de produção", runner.RunCycleAsync, interval, stoppingToken),
+            // Liberação automática do que for APROVADO (só com o interruptor ligado) e acompanhamento da publicação.
+            // Lixeira da produção: o que foi liberado há mais de ProductionTrashDays dias é apagado de vez (uma vez por hora).
+            LoopAsync("liberação da produção", async ct => { await decisions.AutoReleaseAsync(ct); await decisions.SyncPublishedAsync(ct); await review.SyncAsync(ct); cleanup.Purge(); return false; },
+                TimeSpan.FromSeconds(60), stoppingToken),
+            // Métricas dos vídeos publicados (só leitura nas APIs) e aprendizados atualizados quando chega coleta nova.
+            LoopAsync("métricas de desempenho", async ct => { if (await performance.CollectAsync(false, ct) > 0) await learnings.SaveAsync(ct); return false; },
+                TimeSpan.FromMinutes(30), stoppingToken),
             // Fluxo separado: gravações do Estúdio de Ideias e pesquisas do Radar que travaram.
             LoopAsync("estúdio de ideias", async ct => { await studio.ScanAsync(ct); await radar.ExpireStaleRunsAsync(ct); return false; },
                 TimeSpan.FromSeconds(30), stoppingToken));
@@ -196,6 +206,41 @@ public sealed class ProductionWorker(Bast.Application.Production.RecordingScanne
             {
                 // Depois de uma etapa, a próxima começa logo; sem trabalho, espera o intervalo.
                 await Task.Delay(worked ? TimeSpan.FromSeconds(1) : interval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+}
+
+/// <summary>Pedidos ao Runway (pasta 00 - RUNWAY): envia os novos, acompanha as tarefas e baixa os resultados.</summary>
+public sealed class RunwayWorker(Bast.Connectors.Runway.RunwayStudio studio, ILogger<RunwayWorker> logger) : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await studio.RunCycleAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                // Só o tipo: a mensagem de uma falha de rede poderia citar endereços temporários.
+                logger.LogError("Runway: falha no ciclo ({Type}); nova tentativa no próximo ciclo.", ex.GetType().Name);
+            }
+
+            try
+            {
+                await Task.Delay(Interval, stoppingToken);
             }
             catch (OperationCanceledException)
             {

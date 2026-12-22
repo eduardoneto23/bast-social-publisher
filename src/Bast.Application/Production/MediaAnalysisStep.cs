@@ -150,6 +150,19 @@ public sealed class MediaAnalysisStep(IProductionTools tools, BastOptions option
             new("sinais", "Tela preta, congelamento, cenas e picos de voz", 3,
                 d => Has(d, "sinais.json"),
                 (c, ct) => Script(c, ct, "sinais.py", tools.Ffmpeg!, c.Source, Path.Combine(c.Dir, "mic16.wav"), Path.Combine(c.Dir, "sinais.json"))),
+            // Índice reutilizável da live (blocos de 30 s + candidatos a momento): a seleção lê isto em vez da live inteira.
+            new("linha_do_tempo", "Linha do tempo (blocos e candidatos a momento)", 1,
+                d => Has(d, "linha_do_tempo.json"),
+                (c, ct) => Script(c, ct, "linha_do_tempo.py", c.Dir, Path.Combine(c.Dir, "linha_do_tempo.json"))),
+            // Fluxo econômico: pacote de edição (panorama, 12 candidatos com antes/durante/depois, transcrição com IDs).
+            .. (options.ProductionEconomyEditing
+                ? new[]
+                {
+                    new Part("pacote_edicao", "Pacote de edição econômico (panorama e candidatos)", 1,
+                        d => Has(Path.Combine(d, EditPackage.Folder), EditPackage.TextFile),
+                        (c, ct) => Script(c, ct, "pacote_edicao.py", "pacote", c.Dir)),
+                }
+                : []),
         ];
     }
 
@@ -222,6 +235,9 @@ public sealed class MediaAnalysisStep(IProductionTools tools, BastOptions option
                 ["camera"] = "camera.json",
                 ["nudez"] = "nudez.json",
                 ["sinais"] = "sinais.json",
+                ["linha_do_tempo"] = "linha_do_tempo.json (blocos de 30 s e candidatos a momento)",
+                ["pacote_edicao"] = File.Exists(Path.Combine(c.Dir, EditPackage.Folder, EditPackage.TextFile))
+                    ? "pacote/pacote.md (fluxo econômico: panorama, candidatos e transcrição com IDs)" : null,
             },
             ["fala"] = new JsonObject
             {

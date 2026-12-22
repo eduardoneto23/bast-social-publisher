@@ -24,10 +24,25 @@ public enum PublishOutcomeKind
     Waiting,
     /// <summary>Publicação manual: o usuário avisou que não vai publicar nesta rede. Vira CANCELLED.</summary>
     Skipped,
+    /// <summary>Aceito por um provedor de distribuição, que ainda vai publicar. Nunca é reenviado; só consultado.</summary>
+    ProviderQueued,
+    /// <summary>O provedor exige ação manual (lembrete no celular, aprovação). Nada é reenviado.</summary>
+    ManualRequired,
+    /// <summary>Sem como saber com segurança se publicou: bloqueia o reenvio até o usuário decidir.</summary>
+    ReconciliationRequired,
 }
 
-public sealed record PublishOutcome(PublishOutcomeKind Kind, string? ExternalId = null, string? Url = null, string? Error = null, TimeSpan? RetryAfter = null, string? Warning = null)
+public sealed record PublishOutcome(PublishOutcomeKind Kind, string? ExternalId = null, string? Url = null, string? Error = null, TimeSpan? RetryAfter = null, string? Warning = null,
+    ErrorCategory? Category = null, string? ProviderStatus = null)
 {
+    public static PublishOutcome RateLimited(string error, TimeSpan? retryAfter) =>
+        new(PublishOutcomeKind.Transient, Error: error, RetryAfter: retryAfter, Category: ErrorCategory.RateLimited);
+    public static PublishOutcome Queued(string externalId, string? providerStatus, TimeSpan checkAfter) =>
+        new(PublishOutcomeKind.ProviderQueued, externalId, RetryAfter: checkAfter, ProviderStatus: providerStatus);
+    public static PublishOutcome Manual(string externalId, string reason, TimeSpan checkAfter, string? providerStatus = null) =>
+        new(PublishOutcomeKind.ManualRequired, externalId, Error: reason, RetryAfter: checkAfter, ProviderStatus: providerStatus);
+    public static PublishOutcome Blocked(string reason) => new(PublishOutcomeKind.ReconciliationRequired, Error: reason, Category: ErrorCategory.Unknown);
+
     public static PublishOutcome Published(string externalId, string? url) => new(PublishOutcomeKind.Published, externalId, url);
     public static PublishOutcome Processing(string externalId, TimeSpan? checkAfter = null) => new(PublishOutcomeKind.Processing, externalId, RetryAfter: checkAfter);
     public static PublishOutcome Transient(string error, TimeSpan? retryAfter = null) => new(PublishOutcomeKind.Transient, Error: error, RetryAfter: retryAfter);
@@ -79,11 +94,65 @@ public interface IPlatformConnector
     Task<PublishOutcome> CheckAsync(PublishRequest request, CancellationToken ct);
 }
 
+/// <summary>Conector que entrega por um provedor de distribuição com nome próprio (ex.: Buffer).</summary>
+public interface IProviderConnector : IPlatformConnector
+{
+    /// <summary>Nome do provedor (ver <see cref="ProviderNames"/>).</summary>
+    string Provider { get; }
+}
+
+/// <summary>
+/// Conector que sabe dizer, pelo identificador gravado, se o provedor já aceitou o envio. Com o envio aceito,
+/// o motor nunca chama <see cref="IPlatformConnector.PublishAsync"/> de novo, só <see cref="IPlatformConnector.CheckAsync"/>.
+/// </summary>
+public interface ISubmissionTracking
+{
+    bool IsSubmitted(string? externalId);
+
+    /// <summary>
+    /// O provedor aceitou o envio, mas o post terminou em erro definitivo sem nada publicado na rede. Uma nova tentativa
+    /// pedida pelo usuário pode então ir por outro provedor.
+    /// </summary>
+    bool EndedWithoutPublishing(string? externalId) => false;
+}
+
+public static class ConnectorProviders
+{
+    /// <summary>Provedor de um conector: o declarado, ou o histórico da rede.</summary>
+    public static string Of(IPlatformConnector connector) =>
+        connector.IsSimulation ? ProviderNames.Simulation
+        : connector is IProviderConnector p ? p.Provider
+        : ProviderNames.DefaultFor(connector.Platform);
+}
+
 public interface IConnectorRegistry
 {
+    /// <summary>Conector escolhido para a rede (roteamento atual), se estiver disponível.</summary>
     IPlatformConnector? Get(Platform platform);
     IReadOnlyCollection<Platform> Available { get; }
     bool SimulationMode { get; }
+
+    /// <summary>
+    /// Conector de um provedor específico. Usado para publicações que já começaram por um provedor: elas
+    /// continuam nele mesmo que o roteamento mude (o mesmo vídeo nunca sai por dois provedores).
+    /// </summary>
+    IPlatformConnector? Get(Platform platform, string? provider) =>
+        Get(platform) is { } routed && (provider is null || ConnectorProviders.Of(routed) == provider) ? routed : null;
+
+    /// <summary>Provedor escolhido hoje para a rede.</summary>
+    string RoutedProvider(Platform platform) => Get(platform) is { } c ? ConnectorProviders.Of(c) : ProviderNames.DefaultFor(platform);
+}
+
+/// <summary>Escolha de provedor por rede, mantida em memória e carregada do banco (provider_settings).</summary>
+public sealed class ProviderRouting
+{
+    private volatile ProviderSettings _settings = new();
+
+    public ProviderSettings Settings => _settings;
+
+    public void Load(ProviderSettings settings) => _settings = settings;
+
+    public string ProviderFor(Platform platform) => _settings.ProviderFor(platform);
 }
 
 /// <summary>
@@ -92,20 +161,39 @@ public interface IConnectorRegistry
 /// </summary>
 public sealed class ConnectorRegistry : IConnectorRegistry
 {
-    private readonly Dictionary<Platform, IPlatformConnector> _connectors;
+    private readonly Dictionary<(Platform, string), IPlatformConnector> _connectors;
+    private readonly ProviderRouting _routing;
 
-    public ConnectorRegistry(IEnumerable<IPlatformConnector> connectors, BastOptions options)
+    public ConnectorRegistry(IEnumerable<IPlatformConnector> connectors, BastOptions options, ProviderRouting? routing = null)
     {
         SimulationMode = options.SimulationMode;
+        _routing = routing ?? new ProviderRouting();
         _connectors = SimulationMode
-            ? Enum.GetValues<Platform>().ToDictionary(p => p, p => (IPlatformConnector)new SimulatorConnector(p))
-            : connectors.Where(c => !c.IsSimulation).ToDictionary(c => c.Platform);
+            ? Enum.GetValues<Platform>().ToDictionary(p => (p, ProviderNames.Simulation), p => (IPlatformConnector)new SimulatorConnector(p))
+            : connectors.Where(c => !c.IsSimulation).ToDictionary(c => (c.Platform, ConnectorProviders.Of(c)));
     }
 
     public bool SimulationMode { get; }
-    public IReadOnlyCollection<Platform> Available => _connectors.Values.Where(c => c.IsAvailable).Select(c => c.Platform).ToList();
-    public IPlatformConnector? Get(Platform platform) =>
-        _connectors.TryGetValue(platform, out var connector) && connector.IsAvailable ? connector : null;
+
+    public IReadOnlyCollection<Platform> Available => Enum.GetValues<Platform>().Where(p => Get(p) is not null).ToList();
+
+    /// <summary>
+    /// O conector do provedor escolhido para a rede. Se ele não estiver disponível, a rede fica sem conector
+    /// (aguarda): nunca troca sozinho para outro provedor.
+    /// </summary>
+    public IPlatformConnector? Get(Platform platform) => Get(platform, RoutedProvider(platform));
+
+    public IPlatformConnector? Get(Platform platform, string? provider)
+    {
+        if (SimulationMode) provider = ProviderNames.Simulation;
+        provider ??= RoutedProvider(platform);
+        return _connectors.TryGetValue((platform, provider), out var connector) && connector.IsAvailable ? connector : null;
+    }
+
+    public string RoutedProvider(Platform platform) => SimulationMode ? ProviderNames.Simulation : _routing.ProviderFor(platform);
+
+    /// <summary>Todos os conectores registrados (disponíveis ou não), para o painel.</summary>
+    public IReadOnlyCollection<IPlatformConnector> All => _connectors.Values;
 }
 
 /// <summary>

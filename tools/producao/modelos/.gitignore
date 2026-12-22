@@ -1,0 +1,3 @@
+# pesos de modelos de IA (baixados; não versionar)
+*.onnx
+*.pth

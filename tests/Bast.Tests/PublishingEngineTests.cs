@@ -53,6 +53,8 @@ public sealed class EngineHarness : IDisposable
         // 14/11/2026 12:00 UTC = 09:00 em São Paulo; horários do intervalo: 10:00, 14:00, 18:00, 22:00.
         using var db = Env.DbFactory.CreateDbContext();
         db.ScheduleSettings.Add(new ScheduleSettings { Mode = mode, UpdatedAtUtc = Env.Time.GetUtcNow().UtcDateTime });
+        // Sem variação aleatória: os testes do motor conferem as esperas exatas (a variação tem testes próprios).
+        db.ProviderSettings.Add(new ProviderSettings { JitterPercent = 0, UpdatedAtUtc = Env.Time.GetUtcNow().UtcDateTime });
         db.SaveChanges();
     }
 
